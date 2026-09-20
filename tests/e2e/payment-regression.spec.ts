@@ -92,8 +92,18 @@ test('mobile product picker makes Save primary and View order secondary', async 
   try {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`/pos/orders/${fixture.orderId}`);
-    await page.locator('.staff-order-mobile-fab').click();
+    const orderFooter = page.locator('.staff-order-mobile-footer');
+    await expect(orderFooter.getByRole('button', { name: 'Tạm tính', exact: true })).toBeVisible();
+    await expect(orderFooter.getByRole('button', { name: 'Lưu đơn', exact: true })).toHaveCount(0);
+    await expect(
+      orderFooter.getByRole('button', { name: 'Thanh toán', exact: true }),
+    ).toBeVisible();
+    await expect(orderFooter.locator('.staff-order-mobile-actions')).toHaveAttribute(
+      'data-has-secondary',
+      'false',
+    );
 
+    await page.locator('.staff-order-mobile-fab').click();
     await expect(page.getByRole('button', { name: 'Xem đơn', exact: true })).toBeVisible();
     await expect(page.locator('.staff-product-picker-mobile__done-btn.ant-btn-primary')).toHaveText(
       'Lưu đơn',
@@ -101,6 +111,60 @@ test('mobile product picker makes Save primary and View order secondary', async 
 
     await page.getByRole('button', { name: 'Xem đơn', exact: true }).click();
     await expect(page.locator('.staff-order-mobile-fab')).toBeVisible();
+  } finally {
+    await cancelOrder(page, fixture.orderId);
+  }
+});
+
+test('mobile new-order actions hide unavailable provisional bill and keep zero-total checkout', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/pos/orders/new');
+
+  const orderFooter = page.locator('.staff-order-mobile-footer');
+  await expect(orderFooter.getByRole('button', { name: 'Tạm tính', exact: true })).toHaveCount(0);
+  await expect(orderFooter.getByRole('button', { name: 'Lưu đơn', exact: true })).toBeVisible();
+  await expect(orderFooter.getByRole('button', { name: 'Thanh toán', exact: true })).toBeVisible();
+  await expect(orderFooter.getByText('0đ', { exact: true })).toBeVisible();
+  const financialBreakdown = page.locator('.staff-order-mobile-summary-card');
+  await expect(financialBreakdown).toBeVisible();
+  await expect(financialBreakdown.getByText('—', { exact: true })).toHaveCount(2);
+  await expect(financialBreakdown.getByText('Chưa áp dụng')).toBeVisible();
+  await expect(orderFooter.locator('.staff-order-mobile-actions')).toHaveAttribute(
+    'data-has-provisional',
+    'false',
+  );
+
+  const saveSlot = orderFooter.locator('.staff-order-mobile-action-slot--save');
+  const paySlot = orderFooter.locator('.staff-order-mobile-action-slot--pay');
+  const [saveBox, payBox] = await Promise.all([saveSlot.boundingBox(), paySlot.boundingBox()]);
+  expect(saveBox).not.toBeNull();
+  expect(payBox).not.toBeNull();
+  expect(saveBox!.width).toBeGreaterThan(payBox!.width);
+});
+
+test('mobile payment button morphs into the payment page', async ({ page }) => {
+  const fixture = await createTimedDineInOrder(page);
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/pos/orders/${fixture.orderId}`);
+
+    const stopTime = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' &&
+        response.url().endsWith(`/api/v1/pos/orders/${fixture.orderId}/stop-time`) &&
+        response.ok(),
+    );
+    await page
+      .locator('.staff-order-mobile-footer')
+      .getByRole('button', { name: 'Thanh toán', exact: true })
+      .click();
+    await stopTime;
+
+    await expect(page.getByRole('status', { name: 'Đang mở trang thanh toán' })).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/pos/orders/${fixture.orderId}/payment$`));
+    await expect(page.locator('.staff-payment-page')).toBeVisible();
   } finally {
     await cancelOrder(page, fixture.orderId);
   }

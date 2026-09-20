@@ -42,6 +42,7 @@
     "src/client/features/pos/pos-customer-access.ts",
     "src/client/features/pos/pos-error.ts",
     "src/client/features/pos/pos-order-query.ts",
+    "src/client/features/pos/useClosedOrderExit.ts",
     "src/client/features/pos/pos-notification-tracker.ts",
     "src/client/features/pos/pos-overview-delta.ts",
     "src/client/realtime/client.ts",

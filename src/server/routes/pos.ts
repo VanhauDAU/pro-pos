@@ -58,6 +58,8 @@ import { qrOrderStaffRoutes } from '@server/routes/qr-order-staff';
 import { QrOrderService } from '@server/services/qr-order-service';
 import { pushNotificationRoutes } from '@server/routes/push-notifications';
 import { PushNotificationService } from '@server/services/push-notification-service';
+import { posBroadcastRespondSchema } from '@contracts/staff-broadcast';
+import { StaffBroadcastRepository } from '@server/repositories/staff-broadcast-repository';
 import type { AppEnv } from '@server/types';
 import { addRequestTiming, measureRequestTiming } from '@server/lib/performance';
 import { MediaService } from '@server/services/media-service';
@@ -179,6 +181,41 @@ posRoutes.get('/context', async (c) => {
       ...(c.get('principal')?.permissions ?? []),
     ]),
   );
+});
+
+posRoutes.get('/broadcasts/active', async (c) => {
+  const actor = c.get('actor');
+  const storeId = actor.storeId;
+  if (!storeId || !actor.id) {
+    return success(c, null);
+  }
+  const repo = new StaffBroadcastRepository(c.env.DB);
+  const active = await repo.getActiveBroadcastForStaff(storeId, actor.id, Date.now());
+  return success(c, active);
+});
+
+posRoutes.post('/broadcasts/:id/deliver', async (c) => {
+  const actor = c.get('actor');
+  const storeId = actor.storeId;
+  const broadcastId = c.req.param('id');
+  if (storeId && actor.id) {
+    const repo = new StaffBroadcastRepository(c.env.DB);
+    await repo.markDelivered(storeId, broadcastId, actor.id, Date.now());
+  }
+  return success(c, { delivered: true });
+});
+
+posRoutes.post('/broadcasts/:id/respond', async (c) => {
+  const actor = c.get('actor');
+  const storeId = actor.storeId;
+  const broadcastId = c.req.param('id');
+  const body = await parseJson(c.req.raw, posBroadcastRespondSchema);
+  if (!storeId || !actor.id) {
+    throw new AppError('UNAUTHORIZED', 'Phiên làm việc không hợp lệ', 401);
+  }
+  const repo = new StaffBroadcastRepository(c.env.DB);
+  await repo.markResponded(storeId, broadcastId, actor.id, body.buttonId, body.buttonLabel, Date.now());
+  return success(c, { responded: true });
 });
 
 posRoutes.get(

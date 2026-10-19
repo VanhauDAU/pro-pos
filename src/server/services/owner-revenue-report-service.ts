@@ -113,7 +113,11 @@ export function zonedDateTimeToTimestamp(
   return guess;
 }
 
-function businessDateForTimestamp(timestamp: number, timezone: string, cutoffMinutes: number) {
+export function businessDateForTimestamp(
+  timestamp: number,
+  timezone: string,
+  cutoffMinutes: number,
+) {
   const parts = getZonedParts(timestamp, timezone);
   const localDate = dateOnlyFromParts(parts);
   return parts.hour * 60 + parts.minute < cutoffMinutes

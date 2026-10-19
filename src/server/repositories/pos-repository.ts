@@ -129,6 +129,7 @@ export interface SaleCatalogRow {
   salePriceVnd: number | null;
   promptPrice: 0 | 1;
   unitName: string | null;
+  variantMediaId?: string | null;
   popularityScore: number;
   soldLast7Days: number;
   soldLast30Days: number;
@@ -1077,6 +1078,7 @@ export class PosRepository {
           COALESCE(pv.name, 'Giá mặc định') AS variantName,
           COALESCE(pv.sale_price, tpc.base_price, 0) AS salePriceVnd,
           COALESCE(pv.prompt_price, 0) AS promptPrice,
+          pv.media_id AS variantMediaId,
           COALESCE(u.name, CASE WHEN p.product_type = 'TIME' THEN 'giờ' ELSE NULL END) AS unitName,
           COALESCE(popularity.popularityScore, 0) AS popularityScore,
           COALESCE(popularity.soldLast7Days, 0) AS soldLast7Days,
@@ -3095,12 +3097,13 @@ export class PosRepository {
             oi.created_at AS addedAt,
             NULL AS timeStartedAtMs,
             NULL AS timeEndedAtMs,
-            p.avatar_type AS avatarType,
+            CASE WHEN pv.media_id IS NOT NULL THEN 'IMAGE' ELSE p.avatar_type END AS avatarType,
             p.avatar_color AS avatarColor,
-            p.media_id AS mediaId
+            COALESCE(pv.media_id, p.media_id) AS mediaId
           FROM takeaway_order_items oi
           LEFT JOIN users u ON u.id = oi.added_by
           LEFT JOIN products p ON p.id = oi.product_id AND p.store_id = oi.store_id
+          LEFT JOIN product_variants pv ON pv.id = oi.variant_id AND pv.store_id = oi.store_id
           WHERE oi.store_id = ? AND oi.order_id = ?
           ORDER BY oi.created_at ASC`,
         )
@@ -3161,12 +3164,13 @@ export class PosRepository {
           oi.created_at AS addedAt,
           oi.time_started_at AS timeStartedAtMs,
           oi.time_ended_at AS timeEndedAtMs,
-          p.avatar_type AS avatarType,
+          CASE WHEN pv.media_id IS NOT NULL THEN 'IMAGE' ELSE p.avatar_type END AS avatarType,
           p.avatar_color AS avatarColor,
-          p.media_id AS mediaId
+          COALESCE(pv.media_id, p.media_id) AS mediaId
         FROM order_items oi
         LEFT JOIN users u ON u.id = oi.added_by
         LEFT JOIN products p ON p.id = oi.product_id AND p.store_id = oi.store_id
+        LEFT JOIN product_variants pv ON pv.id = oi.variant_id AND pv.store_id = oi.store_id
         WHERE oi.store_id = ? AND oi.order_id = ?
         ORDER BY oi.created_at ASC`,
       )

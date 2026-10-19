@@ -1,6 +1,9 @@
 .staff-order-mobile-fab {
+  position: fixed;
   right: 0;
-  z-index: 29;
+  z-index: 99;
+  display: inline-flex;
+  align-items: center;
   width: 148px;
   height: 50px;
   box-sizing: border-box;
@@ -10,20 +13,19 @@
   border-right: none;
   border-radius: 25px 0 0 25px;
   font-size: 15px;
+  font-weight: 700;
   line-height: 1;
+  color: #ffffff;
   background: linear-gradient(120deg, #1689ff, #0875ed 65%, #0564d8);
   box-shadow:
     -3px 5px 18px rgba(9, 105, 218, 0.22),
     inset 0 1px 0 rgba(255, 255, 255, 0.2);
-  transform: translateX(0);
+  cursor: pointer;
+  touch-action: manipulation;
+  transform: none;
   transition:
-    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 150ms ease,
     box-shadow 180ms ease;
-}
-
-.staff-order-mobile-fab.is-compact {
-  transform: translateX(104px);
-  box-shadow: -2px 2px 8px rgba(0, 122, 255, 0.12);
 }
 
 .staff-order-mobile-fab__icon {
@@ -44,29 +46,16 @@
   font-size: 17px;
 }
 
-/* The visible edge remains a full touch target even when the label is tucked away. */
-.staff-order-mobile-fab::before {
-  position: absolute;
-  inset: 0 auto 0 -12px;
-  width: 44px;
-  content: '';
-}
-
 .staff-order-mobile-fab__label {
   white-space: nowrap;
 }
 
 .staff-order-mobile-fab:active {
-  transform: translateX(0);
+  transform: scale(0.97);
   box-shadow: -2px 2px 8px rgba(0, 122, 255, 0.24);
 }
 
-.staff-order-mobile-fab.is-compact:active {
-  transform: translateX(104px);
-}
-
 .staff-order-mobile-fab:focus-visible {
-  transform: translateX(0);
   outline: 3px solid #93c5fd;
   outline-offset: 3px;
 }

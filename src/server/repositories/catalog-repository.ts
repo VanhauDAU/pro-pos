@@ -117,6 +117,7 @@ export interface CatalogImportMutationInput {
     salePriceVnd: number | null;
     costPriceVnd: number;
     promptPrice: boolean;
+    mediaId?: string | null;
   }>;
   pricing: {
     basePriceVnd: number;
@@ -574,6 +575,7 @@ export class CatalogRepository {
       salePriceVnd: number | null;
       costPriceVnd: number;
       promptPrice: boolean;
+      mediaId?: string | null;
     }>;
     now: number;
   }) {
@@ -604,8 +606,8 @@ export class CatalogRepository {
           .prepare(
             `INSERT INTO product_variants (
               id, store_id, product_id, display_code, name, sale_price,
-              cost_price, prompt_price, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`,
+              cost_price, prompt_price, media_id, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`,
           )
           .bind(
             variant.id,
@@ -616,6 +618,7 @@ export class CatalogRepository {
             variant.salePriceVnd,
             variant.costPriceVnd,
             variant.promptPrice ? 1 : 0,
+            variant.mediaId ?? null,
             input.now,
             input.now,
           ),
@@ -641,6 +644,7 @@ export class CatalogRepository {
       salePriceVnd: number | null;
       costPriceVnd: number;
       promptPrice: boolean;
+      mediaId?: string | null;
     }>;
     now: number;
   }) {
@@ -678,7 +682,7 @@ export class CatalogRepository {
             .prepare(
               `UPDATE product_variants
                SET display_code = ?, name = ?, sale_price = ?, cost_price = ?, prompt_price = ?,
-                   status = 'ACTIVE', updated_at = ?
+                   media_id = ?, status = 'ACTIVE', updated_at = ?
                WHERE id = ? AND product_id = ? AND store_id = ?`,
             )
             .bind(
@@ -687,6 +691,7 @@ export class CatalogRepository {
               variant.salePriceVnd,
               variant.costPriceVnd,
               variant.promptPrice ? 1 : 0,
+              variant.mediaId ?? null,
               input.now,
               variant.id,
               input.id,
@@ -699,8 +704,8 @@ export class CatalogRepository {
             .prepare(
               `INSERT INTO product_variants (
                 id, store_id, product_id, display_code, name, sale_price,
-                cost_price, prompt_price, status, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`,
+                cost_price, prompt_price, media_id, status, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`,
             )
             .bind(
               crypto.randomUUID(),
@@ -711,6 +716,7 @@ export class CatalogRepository {
               variant.salePriceVnd,
               variant.costPriceVnd,
               variant.promptPrice ? 1 : 0,
+              variant.mediaId ?? null,
               input.now,
               input.now,
             ),
@@ -741,13 +747,21 @@ export class CatalogRepository {
     return this.db
       .prepare(
         `SELECT id, display_code AS displayCode, name, sale_price AS salePriceVnd,
-                cost_price AS costPriceVnd, prompt_price AS promptPrice
+                cost_price AS costPriceVnd, prompt_price AS promptPrice, media_id AS mediaId
          FROM product_variants
          WHERE store_id = ? AND product_id = ? AND status = 'ACTIVE'
          ORDER BY created_at, name COLLATE NOCASE`,
       )
       .bind(storeId, productId)
-      .all();
+      .all<{
+        id: string;
+        displayCode: string;
+        name: string;
+        salePriceVnd: number | null;
+        costPriceVnd: number;
+        promptPrice: 0 | 1;
+        mediaId: string | null;
+      }>();
   }
 
   getPricingConfig(storeId: string, productId: string) {
@@ -914,7 +928,7 @@ export class CatalogRepository {
         .prepare(
           `SELECT id, product_id AS productId, display_code AS displayCode, name,
                   sale_price AS salePriceVnd, cost_price AS costPriceVnd,
-                  prompt_price AS promptPrice
+                  prompt_price AS promptPrice, media_id AS mediaId
            FROM product_variants WHERE store_id = ? AND status = 'ACTIVE'`,
         )
         .bind(storeId),
@@ -1009,12 +1023,13 @@ export class CatalogRepository {
           .prepare(
             `INSERT INTO product_variants (
               id, store_id, product_id, display_code, name, sale_price, cost_price,
-              prompt_price, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)
+              prompt_price, media_id, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               display_code = excluded.display_code, name = excluded.name,
               sale_price = excluded.sale_price, cost_price = excluded.cost_price,
-              prompt_price = excluded.prompt_price, status = 'ACTIVE', updated_at = excluded.updated_at`,
+              prompt_price = excluded.prompt_price, media_id = excluded.media_id,
+              status = 'ACTIVE', updated_at = excluded.updated_at`,
           )
           .bind(
             variant.id,
@@ -1025,6 +1040,7 @@ export class CatalogRepository {
             variant.salePriceVnd,
             variant.costPriceVnd,
             variant.promptPrice ? 1 : 0,
+            variant.mediaId ?? null,
             now,
             now,
           ),

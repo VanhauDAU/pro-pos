@@ -65,6 +65,7 @@ const productVariantSchema = z.object({
   salePriceVnd: z.number().int().nonnegative().nullable(),
   costPriceVnd: z.number().int().nonnegative().default(0),
   promptPrice: z.boolean().default(false),
+  mediaId: z.string().uuid().nullable().optional(),
 });
 
 const productFieldsSchema = {

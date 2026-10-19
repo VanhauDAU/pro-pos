@@ -6,11 +6,13 @@ import { OwnerDashboardService } from '@server/services/owner-dashboard-service'
 import { OwnerInvoiceService } from '@server/services/owner-invoice-service';
 import { OwnerProductReportService } from '@server/services/owner-product-report-service';
 import { OwnerRevenueReportService } from '@server/services/owner-revenue-report-service';
+import { OwnerStaffReportService } from '@server/services/owner-staff-report-service';
 import { ProductReportPrintService } from '@server/services/product-report-print-service';
 import { RevenueReportPrintService } from '@server/services/revenue-report-print-service';
 import { PlatformService } from '@server/services/platform-service';
 import { PosService } from '@server/services/pos-service';
 import { StoreService } from '@server/services/store-service';
+import { StaffService } from '@server/services/staff-service';
 
 describe('Owner Dashboard Real Analytics (Acceptance Test)', () => {
   let storeId: string;
@@ -414,6 +416,47 @@ describe('Owner Dashboard Real Analytics (Acceptance Test)', () => {
         expect.objectContaining({ key: 'TAKEAWAY', invoiceCount: 1 }),
       ]),
     );
+
+    const employee = await new StaffService(env).createEmployee({
+      storeId,
+      displayName: 'Thu ngân báo cáo',
+      username: 'report.cashier',
+      email: null,
+      pin: '2468',
+      permissionKeys: ['checkout.complete'],
+      auditContext: {
+        actorUserId: ownerUserId,
+        actorSessionId: null,
+        deviceId: null,
+        requestId: 'create-report-cashier',
+      },
+    });
+    await env.DB.prepare('UPDATE takeaway_invoices SET issued_by = ? WHERE id = ?')
+      .bind(employee.userId, checkoutTakeaway.invoiceId)
+      .run();
+
+    const staffReport = await new OwnerStaffReportService(env).getStaffReport(storeId, {
+      timeRange: 'today',
+      dateFrom: null,
+      dateTo: null,
+    });
+    expect(staffReport.summary).toMatchObject({
+      totalEmployees: 1,
+      activeEmployees: 1,
+      productiveEmployees: 1,
+      invoiceCount: 1,
+      netRevenue: 30_000,
+    });
+    expect(staffReport.employees).toEqual([
+      expect.objectContaining({
+        userId: employee.userId,
+        displayName: 'Thu ngân báo cáo',
+        invoiceCount: 1,
+        netRevenue: 30_000,
+        contributionPercentage: 100,
+      }),
+    ]);
+    expect(staffReport.timeline.reduce((sum, point) => sum + point.revenue, 0)).toBe(30_000);
   });
 
   it('queues an immutable revenue report snapshot idempotently', async () => {

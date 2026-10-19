@@ -21,6 +21,7 @@ import {
   TagsOutlined,
   TeamOutlined,
   UserOutlined,
+  NotificationOutlined,
 } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -39,7 +40,7 @@ import {
   message,
 } from 'antd';
 import type { MenuProps } from 'antd';
-import { lazy, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router';
 
@@ -65,6 +66,7 @@ import {
 import { OwnerInvoicesPage } from './OwnerInvoicesPage';
 import { OwnerProductReportPage } from './OwnerProductReportPage';
 import { OwnerRevenueReportPage } from './OwnerRevenueReportPage';
+import { OwnerStaffReportPage } from './OwnerStaffReportPage';
 import { OwnerDashboardPage } from './OwnerDashboardPage';
 import {
   OwnerCustomerDetailPage,
@@ -87,6 +89,11 @@ const OwnerPrintSettingsPage = lazy(async () => {
 const OwnerPrintTemplateEditPage = lazy(async () => {
   const module = await import('./OwnerPrintTemplateEditPage');
   return { default: module.OwnerPrintTemplateEditPage };
+});
+
+const OwnerBroadcastsPage = lazy(async () => {
+  const module = await import('./OwnerBroadcastsPage');
+  return { default: module.OwnerBroadcastsPage };
 });
 
 const BRAND = '#0975F7';
@@ -149,6 +156,7 @@ const menuItems: OwnerMenuItem[] = [
     section: 'staff',
     children: [
       { key: '/owner/staff', label: 'Danh sách nhân viên', icon: <TeamOutlined /> },
+      { key: '/owner/staff/broadcasts', label: 'Bắn thông báo POS', icon: <NotificationOutlined /> },
       { key: '/owner/staff/roles', label: 'Vai trò & quyền', icon: <UserOutlined /> },
     ],
   },
@@ -819,6 +827,8 @@ export function OwnerPortalPage() {
                 <OwnerRevenueReportPage />
               ) : location.pathname === '/owner/reports/products' ? (
                 <OwnerProductReportPage />
+              ) : location.pathname === '/owner/reports/staff' ? (
+                <OwnerStaffReportPage />
               ) : location.pathname === '/owner/promotions' ? (
                 <OwnerPromotionListPage />
               ) : location.pathname === '/owner/promotions/new' ? (
@@ -842,6 +852,10 @@ export function OwnerPortalPage() {
                 <OwnerCustomerGroupFormPage groupId={location.pathname.split('/')[3]!} />
               ) : location.pathname === '/owner/staff' ? (
                 <OwnerStaffListPage />
+              ) : location.pathname === '/owner/staff/broadcasts' ? (
+                <Suspense fallback={<Spin style={{ margin: '40px auto', display: 'block' }} />}>
+                  <OwnerBroadcastsPage />
+                </Suspense>
               ) : location.pathname === '/owner/staff/new' ? (
                 <OwnerEmployeeFormPage />
               ) : location.pathname === '/owner/staff/roles' ? (

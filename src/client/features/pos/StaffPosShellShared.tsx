@@ -58,6 +58,8 @@ import { playPosSound, warmPosSounds } from '@client/lib/sound';
 import { usePosPollingInterval, useRealtime } from '@client/realtime/RealtimeProvider';
 
 import { PosNotificationTracker } from './pos-notification-tracker';
+import { StaffBroadcastModal } from './StaffBroadcastModal';
+import type { PosActiveBroadcastDto } from '@contracts/staff-broadcast';
 
 const QrOrderConfirmModal = lazy(async () => {
   const module = await import('./QrOrderConfirmModal');
@@ -230,6 +232,12 @@ export function PosNotificationsProvider({ children }: { children: React.ReactNo
   const { status: realtimeStatus } = useRealtime();
   const [qrConfirmModalOpen, setQrConfirmModalOpen] = useState(false);
   const [backgroundReady, setBackgroundReady] = useState(false);
+  const authContext = useQuery({
+    queryKey: ['auth-context'],
+    queryFn: () => apiRequest<AuthContextResponse>('/api/v1/auth/context'),
+    staleTime: Infinity,
+    refetchOnMount: false,
+  });
   const context = useQuery({
     queryKey: ['pos-context'],
     queryFn: () => apiRequest<StaffContext>('/api/v1/pos/context'),
@@ -294,9 +302,25 @@ export function PosNotificationsProvider({ children }: { children: React.ReactNo
     const id = window.setTimeout(warm, 1_000);
     return () => window.clearTimeout(id);
   }, [realtimeStatus]);
+  const activeBroadcast = useQuery({
+    queryKey: ['pos-active-broadcast'],
+    queryFn: () => apiRequest<PosActiveBroadcastDto | null>('/api/v1/pos/broadcasts/active'),
+    staleTime: 30_000,
+    refetchOnMount: true,
+  });
+
   return (
     <PosNotificationsContext.Provider value={value}>
       <PosNotificationWatcher />
+      {activeBroadcast.data ? (
+        <StaffBroadcastModal
+          broadcast={activeBroadcast.data}
+          csrfToken={authContext.data?.csrfToken}
+          onClose={() => {
+            activeBroadcast.refetch();
+          }}
+        />
+      ) : null}
       {qrConfirmModalOpen ? (
         <Suspense
           fallback={

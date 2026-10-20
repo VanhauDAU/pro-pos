@@ -26,7 +26,11 @@ function formatBroadcastDate(timestamp: number): string {
   return `${hours}:${minutes} • ${day}/${month}`;
 }
 
-export function StaffBroadcastModal({ broadcast, onClose, csrfToken: propCsrfToken }: StaffBroadcastModalProps) {
+export function StaffBroadcastModal({
+  broadcast,
+  onClose,
+  csrfToken: propCsrfToken,
+}: StaffBroadcastModalProps) {
   const [submittingButtonId, setSubmittingButtonId] = useState<string | null>(null);
   const deliveredRef = useRef(false);
   const queryClient = useQueryClient();
@@ -52,7 +56,13 @@ export function StaffBroadcastModal({ broadcast, onClose, csrfToken: propCsrfTok
 
   useEffect(() => {
     // 1. Play sound notification chime
-    playPosSound('NOTIFICATION_CHIME');
+    if (broadcast.soundMode === 'SILENT') {
+      // Silent mode: do not play sound
+    } else if (broadcast.soundMode === 'ALARM' || broadcast.priority === 'URGENT') {
+      playPosSound('CALL_STAFF');
+    } else {
+      playPosSound('NOTIFICATION_CHIME');
+    }
 
     // 2. Report delivery in background
     if (!deliveredRef.current) {
@@ -69,6 +79,24 @@ export function StaffBroadcastModal({ broadcast, onClose, csrfToken: propCsrfTok
         }
       })();
     }
+
+    // 3. Auto-dismiss timer if specified and not MODAL_BLOCKING
+    let autoDismissTimer: number | null = null;
+    if (
+      broadcast.autoDismissSeconds &&
+      broadcast.autoDismissSeconds > 0 &&
+      broadcast.displayMode !== 'MODAL_BLOCKING'
+    ) {
+      autoDismissTimer = window.setTimeout(() => {
+        onClose();
+      }, broadcast.autoDismissSeconds * 1000);
+    }
+
+    return () => {
+      if (autoDismissTimer !== null) {
+        window.clearTimeout(autoDismissTimer);
+      }
+    };
   }, [broadcast.id]);
 
   const handleButtonClick = async (button: BroadcastButtonDto) => {
@@ -95,7 +123,8 @@ export function StaffBroadcastModal({ broadcast, onClose, csrfToken: propCsrfTok
       onClose();
     } catch (err: unknown) {
       console.error('Lỗi khi gửi phản hồi broadcast:', err);
-      const msg = err instanceof Error ? err.message : 'Gặp lỗi khi gửi phản hồi, vui lòng thử lại.';
+      const msg =
+        err instanceof Error ? err.message : 'Gặp lỗi khi gửi phản hồi, vui lòng thử lại.';
       toast.error(msg);
     } finally {
       setSubmittingButtonId(null);

@@ -3,7 +3,13 @@ import { z } from 'zod';
 export const broadcastPrioritySchema = z.enum(['NORMAL', 'IMPORTANT', 'URGENT']);
 export type BroadcastPriority = z.infer<typeof broadcastPrioritySchema>;
 
-export const broadcastTargetTypeSchema = z.enum(['ALL', 'SPECIFIC']);
+export const broadcastDisplayModeSchema = z.enum(['MODAL_AND_TOAST', 'TOAST_ONLY', 'MODAL_BLOCKING']);
+export type BroadcastDisplayMode = z.infer<typeof broadcastDisplayModeSchema>;
+
+export const broadcastSoundModeSchema = z.enum(['DEFAULT', 'CHIME', 'ALARM', 'SILENT']);
+export type BroadcastSoundMode = z.infer<typeof broadcastSoundModeSchema>;
+
+export const broadcastTargetTypeSchema = z.enum(['ALL', 'ROLE', 'SPECIFIC']);
 export type BroadcastTargetType = z.infer<typeof broadcastTargetTypeSchema>;
 
 export const broadcastButtonStyleSchema = z.enum(['primary', 'default', 'danger', 'success']);
@@ -63,7 +69,12 @@ export const createStaffBroadcastSchema = z
       .min(1, 'Vui lòng nhập nội dung thông báo')
       .max(2000, 'Nội dung tối đa 2000 ký tự'),
     priority: broadcastPrioritySchema.default('NORMAL'),
+    displayMode: broadcastDisplayModeSchema.default('MODAL_AND_TOAST'),
+    soundMode: broadcastSoundModeSchema.default('DEFAULT'),
+    enableVibration: z.boolean().default(true),
+    sendPush: z.boolean().default(true),
     targetType: broadcastTargetTypeSchema.default('ALL'),
+    targetRoles: z.array(z.string().trim()).default([]),
     targetUserIds: z.array(z.string().trim()).default([]),
     buttons: z
       .array(broadcastButtonSchema)
@@ -78,6 +89,7 @@ export const createStaffBroadcastSchema = z
         },
       ]),
     expiresAt: z.number().int().positive().nullable().optional(),
+    autoDismissSeconds: z.number().int().min(5).max(3600).nullable().optional(),
   })
   .superRefine((data, ctx) => {
     if (data.targetType === 'SPECIFIC' && data.targetUserIds.length === 0) {
@@ -87,9 +99,44 @@ export const createStaffBroadcastSchema = z
         message: 'Vui lòng chọn ít nhất một nhân viên nhận thông báo',
       });
     }
+    if (data.targetType === 'ROLE' && data.targetRoles.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['targetRoles'],
+        message: 'Vui lòng chọn ít nhất một vai trò nhân viên',
+      });
+    }
   });
 
-export type CreateStaffBroadcastInput = z.infer<typeof createStaffBroadcastSchema>;
+export type CreateStaffBroadcastInput = z.input<typeof createStaffBroadcastSchema>;
+export type CreateStaffBroadcastParsed = z.infer<typeof createStaffBroadcastSchema>;
+
+export const storeBroadcastSettingsSchema = z.object({
+  defaultPriority: broadcastPrioritySchema.default('NORMAL'),
+  defaultDisplayMode: broadcastDisplayModeSchema.default('MODAL_AND_TOAST'),
+  defaultSoundMode: broadcastSoundModeSchema.default('DEFAULT'),
+  defaultEnableVibration: z.boolean().default(true),
+  defaultSendPush: z.boolean().default(true),
+  defaultAutoDismissSeconds: z.number().int().min(5).max(3600).nullable().default(null),
+});
+export type StoreBroadcastSettingsDto = z.infer<typeof storeBroadcastSettingsSchema>;
+
+export const updateStoreBroadcastSettingsSchema = z.object({
+  defaultPriority: broadcastPrioritySchema.optional(),
+  defaultDisplayMode: broadcastDisplayModeSchema.optional(),
+  defaultSoundMode: broadcastSoundModeSchema.optional(),
+  defaultEnableVibration: z.boolean().optional(),
+  defaultSendPush: z.boolean().optional(),
+  defaultAutoDismissSeconds: z.number().int().min(5).max(3600).nullable().optional(),
+  // Fallback unprefixed keys
+  priority: broadcastPrioritySchema.optional(),
+  displayMode: broadcastDisplayModeSchema.optional(),
+  soundMode: broadcastSoundModeSchema.optional(),
+  enableVibration: z.boolean().optional(),
+  sendPush: z.boolean().optional(),
+  autoDismissSeconds: z.number().int().min(5).max(3600).nullable().optional(),
+});
+export type UpdateStoreBroadcastSettingsInput = z.infer<typeof updateStoreBroadcastSettingsSchema>;
 
 export const posBroadcastRespondSchema = z.object({
   buttonId: z.string().trim().min(1, 'ID nút không được để trống'),
@@ -102,11 +149,17 @@ export interface StaffBroadcastSummaryDto {
   title: string;
   message: string;
   priority: BroadcastPriority;
+  displayMode: BroadcastDisplayMode;
+  soundMode: BroadcastSoundMode;
+  enableVibration: boolean;
+  sendPush: boolean;
   targetType: BroadcastTargetType;
+  targetRoles: string[];
   targetUserIds: string[];
   buttons: BroadcastButtonDto[];
   status: 'ACTIVE' | 'CANCELLED' | 'EXPIRED';
   expiresAt: number | null;
+  autoDismissSeconds: number | null;
   createdAt: number;
   updatedAt: number;
   createdByName: string;
@@ -146,6 +199,10 @@ export interface PosActiveBroadcastDto {
   title: string;
   message: string;
   priority: BroadcastPriority;
+  displayMode: BroadcastDisplayMode;
+  soundMode: BroadcastSoundMode;
+  enableVibration: boolean;
+  autoDismissSeconds: number | null;
   buttons: BroadcastButtonDto[];
   createdAt: number;
 }

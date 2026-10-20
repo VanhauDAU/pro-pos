@@ -201,6 +201,19 @@ posRoutes.post('/broadcasts/:id/deliver', async (c) => {
   if (storeId && actor.id) {
     const repo = new StaffBroadcastRepository(c.env.DB);
     await repo.markDelivered(storeId, broadcastId, actor.id, Date.now());
+
+    if (c.env.STORE_REALTIME) {
+      const promise = c.env.STORE_REALTIME.getByName(storeId)
+        .broadcastStaffNotification(storeId, broadcastId, 'RESPONDED')
+        .catch((err: unknown) => {
+          console.warn('Failed to send realtime staff broadcast deliver update', err);
+        });
+      if (c.executionCtx?.waitUntil) {
+        c.executionCtx.waitUntil(promise);
+      } else {
+        await promise;
+      }
+    }
   }
   return success(c, { delivered: true });
 });
@@ -214,7 +227,28 @@ posRoutes.post('/broadcasts/:id/respond', async (c) => {
     throw new AppError('UNAUTHORIZED', 'Phiên làm việc không hợp lệ', 401);
   }
   const repo = new StaffBroadcastRepository(c.env.DB);
-  await repo.markResponded(storeId, broadcastId, actor.id, body.buttonId, body.buttonLabel, Date.now());
+  await repo.markResponded(
+    storeId,
+    broadcastId,
+    actor.id,
+    body.buttonId,
+    body.buttonLabel,
+    Date.now(),
+  );
+
+  if (c.env.STORE_REALTIME) {
+    const promise = c.env.STORE_REALTIME.getByName(storeId)
+      .broadcastStaffNotification(storeId, broadcastId, 'RESPONDED')
+      .catch((err: unknown) => {
+        console.warn('Failed to send realtime staff broadcast response', err);
+      });
+    if (c.executionCtx?.waitUntil) {
+      c.executionCtx.waitUntil(promise);
+    } else {
+      await promise;
+    }
+  }
+
   return success(c, { responded: true });
 });
 

@@ -93,6 +93,9 @@ export class PosRealtimeClient {
       lastSeenAt: number,
     ) => void,
     private readonly onStaffPresenceBatch?: (onlineUserIds: string[]) => void,
+    private readonly onStaffBroadcast?: (
+      frame: Extract<RealtimeServerFrame, { type: 'staff_broadcast' }>,
+    ) => void,
   ) {
     const stored = sessionStorage.getItem(this.cursorKey);
     const parsed = stored === null ? null : Number(stored);
@@ -222,8 +225,43 @@ export class PosRealtimeClient {
         this.onStaffPresence?.(frame.userId, frame.isOnline, frame.lastSeenAt);
       }
       if (frame.type === 'device_push_prompt') {
-        window.dispatchEvent(new CustomEvent('propos:request-push-prompt', { detail: frame }));
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('propos:request-push-prompt', { detail: frame }));
+        }
         this.onPushPromptRequested?.();
+      }
+      if (frame.type === 'staff_broadcast') {
+        if (
+          typeof window !== 'undefined' &&
+          typeof window.dispatchEvent === 'function' &&
+          typeof CustomEvent !== 'undefined'
+        ) {
+          window.dispatchEvent(new CustomEvent('propos:staff-broadcast', { detail: frame }));
+        }
+        if (frame.action === 'RESPONDED') {
+          void this.queryClient.invalidateQueries({
+            queryKey: ['owner-broadcasts'],
+            refetchType: 'active',
+          });
+          void this.queryClient.invalidateQueries({
+            queryKey: ['owner-broadcast-detail', frame.broadcastId],
+            refetchType: 'active',
+          });
+        } else {
+          void this.queryClient.invalidateQueries({
+            queryKey: ['pos-active-broadcast'],
+            refetchType: 'active',
+          });
+          void this.queryClient.invalidateQueries({
+            queryKey: ['owner-broadcasts'],
+            refetchType: 'active',
+          });
+          void this.queryClient.invalidateQueries({
+            queryKey: ['owner-broadcast-detail', frame.broadcastId],
+            refetchType: 'active',
+          });
+        }
+        this.onStaffBroadcast?.(frame);
       }
     });
 
@@ -611,7 +649,9 @@ export class PosRealtimeClient {
           root === 'guest-order-requests' ||
           root === 'service-requests' ||
           root === 'table-open-requests' ||
-          root === 'staff-notification-audit'
+          root === 'staff-notification-audit' ||
+          root === 'pos-active-broadcast' ||
+          root === 'owner-broadcasts'
         );
       },
       refetchType: 'active',

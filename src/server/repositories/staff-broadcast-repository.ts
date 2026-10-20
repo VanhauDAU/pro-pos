@@ -1,23 +1,35 @@
 import type {
   BroadcastButtonDto,
+  BroadcastDisplayMode,
+  BroadcastPriority,
+  BroadcastSoundMode,
+  BroadcastTargetType,
   ButtonStatDto,
   CreateStaffBroadcastInput,
   PosActiveBroadcastDto,
   StaffBroadcastDetailDto,
   StaffBroadcastRecipientDto,
   StaffBroadcastSummaryDto,
+  StoreBroadcastSettingsDto,
+  UpdateStoreBroadcastSettingsInput,
 } from '@contracts/staff-broadcast';
 
 interface RawBroadcastRow {
   id: string;
   title: string;
   message: string;
-  priority: 'NORMAL' | 'IMPORTANT' | 'URGENT';
-  targetType: 'ALL' | 'SPECIFIC';
+  priority: BroadcastPriority;
+  displayMode: BroadcastDisplayMode;
+  soundMode: BroadcastSoundMode;
+  enableVibration: number;
+  sendPush: number;
+  targetType: BroadcastTargetType;
+  targetRolesJson: string;
   targetUserIdsJson: string;
   buttonsJson: string;
   status: 'ACTIVE' | 'CANCELLED' | 'EXPIRED';
   expiresAt: number | null;
+  autoDismissSeconds: number | null;
   createdAt: number;
   updatedAt: number;
   createdByName: string;
@@ -47,6 +59,7 @@ export class StaffBroadcastRepository {
     now: number,
   ): Promise<string> {
     const id = `sbn_${crypto.randomUUID()}`;
+    const targetRolesJson = JSON.stringify(input.targetRoles ?? []);
     const targetUserIdsJson = JSON.stringify(input.targetUserIds ?? []);
     const buttonsJson = JSON.stringify(input.buttons ?? []);
 
@@ -54,8 +67,10 @@ export class StaffBroadcastRepository {
       .prepare(
         `INSERT INTO staff_broadcast_notifications (
           id, store_id, created_by_user_id, title, message, priority,
-          target_type, target_user_ids, buttons, status, expires_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?)`,
+          display_mode, sound_mode, enable_vibration, send_push,
+          target_type, target_roles, target_user_ids, buttons, status,
+          expires_at, auto_dismiss_seconds, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?)`,
       )
       .bind(
         id,
@@ -63,11 +78,17 @@ export class StaffBroadcastRepository {
         createdByUserId,
         input.title,
         input.message,
-        input.priority,
-        input.targetType,
+        input.priority ?? 'NORMAL',
+        input.displayMode ?? 'MODAL_AND_TOAST',
+        input.soundMode ?? 'DEFAULT',
+        input.enableVibration === false ? 0 : 1,
+        input.sendPush === false ? 0 : 1,
+        input.targetType ?? 'ALL',
+        targetRolesJson,
         targetUserIdsJson,
         buttonsJson,
         input.expiresAt ?? null,
+        input.autoDismissSeconds ?? null,
         now,
         now,
       )
@@ -77,26 +98,36 @@ export class StaffBroadcastRepository {
   }
 
   async list(storeId: string): Promise<StaffBroadcastSummaryDto[]> {
-    // 1. Get total active store staff count (excluding owner)
-    const activeStaffCountResult = await this.db
+    // 1. Get active store staff
+    const activeStaffResult = await this.db
       .prepare(
-        `SELECT COUNT(*) AS count
+        `SELECT sm.user_id AS userId, r.name AS roleName
          FROM store_memberships sm
          JOIN roles r ON r.id = sm.role_id AND r.store_id = sm.store_id
          WHERE sm.store_id = ? AND sm.status = 'ACTIVE' AND sm.deleted_at IS NULL AND r.code <> 'OWNER'`,
       )
       .bind(storeId)
-      .first<{ count: number }>();
+      .all<{ userId: string; roleName: string }>();
 
-    const totalStoreStaff = activeStaffCountResult?.count ?? 0;
+    const activeStaff = activeStaffResult.results ?? [];
+    const totalStoreStaff = activeStaff.length;
 
     // 2. Query broadcasts
     const { results } = await this.db
       .prepare(
         `SELECT
-          b.id, b.title, b.message, b.priority, b.target_type AS targetType,
-          b.target_user_ids AS targetUserIdsJson, b.buttons AS buttonsJson,
-          b.status, b.expires_at AS expiresAt, b.created_at AS createdAt,
+          b.id, b.title, b.message, b.priority,
+          COALESCE(b.display_mode, 'MODAL_AND_TOAST') AS displayMode,
+          COALESCE(b.sound_mode, 'DEFAULT') AS soundMode,
+          COALESCE(b.enable_vibration, 1) AS enableVibration,
+          COALESCE(b.send_push, 1) AS sendPush,
+          b.target_type AS targetType,
+          COALESCE(b.target_roles, '[]') AS targetRolesJson,
+          b.target_user_ids AS targetUserIdsJson,
+          b.buttons AS buttonsJson,
+          b.status, b.expires_at AS expiresAt,
+          b.auto_dismiss_seconds AS autoDismissSeconds,
+          b.created_at AS createdAt,
           b.updated_at AS updatedAt,
           u.display_name AS createdByName,
           (
@@ -116,6 +147,13 @@ export class StaffBroadcastRepository {
       .all<RawBroadcastRow>();
 
     return (results ?? []).map((row) => {
+      let targetRoles: string[] = [];
+      try {
+        targetRoles = JSON.parse(row.targetRolesJson);
+      } catch {
+        targetRoles = [];
+      }
+
       let targetUserIds: string[] = [];
       try {
         targetUserIds = JSON.parse(row.targetUserIdsJson);
@@ -130,18 +168,29 @@ export class StaffBroadcastRepository {
         buttons = [];
       }
 
-      const totalTargets = row.targetType === 'SPECIFIC' ? targetUserIds.length : totalStoreStaff;
+      let totalTargets = totalStoreStaff;
+      if (row.targetType === 'SPECIFIC') {
+        totalTargets = targetUserIds.length;
+      } else if (row.targetType === 'ROLE') {
+        totalTargets = activeStaff.filter((s) => targetRoles.includes(s.roleName)).length;
+      }
 
       return {
         id: row.id,
         title: row.title,
         message: row.message,
         priority: row.priority,
+        displayMode: row.displayMode ?? 'MODAL_AND_TOAST',
+        soundMode: row.soundMode ?? 'DEFAULT',
+        enableVibration: row.enableVibration === undefined ? true : Boolean(row.enableVibration),
+        sendPush: row.sendPush === undefined ? true : Boolean(row.sendPush),
         targetType: row.targetType,
+        targetRoles,
         targetUserIds,
         buttons,
         status: row.status,
         expiresAt: row.expiresAt,
+        autoDismissSeconds: row.autoDismissSeconds,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
         createdByName: row.createdByName,
@@ -156,9 +205,18 @@ export class StaffBroadcastRepository {
     const broadcast = await this.db
       .prepare(
         `SELECT
-          b.id, b.title, b.message, b.priority, b.target_type AS targetType,
-          b.target_user_ids AS targetUserIdsJson, b.buttons AS buttonsJson,
-          b.status, b.expires_at AS expiresAt, b.created_at AS createdAt,
+          b.id, b.title, b.message, b.priority,
+          COALESCE(b.display_mode, 'MODAL_AND_TOAST') AS displayMode,
+          COALESCE(b.sound_mode, 'DEFAULT') AS soundMode,
+          COALESCE(b.enable_vibration, 1) AS enableVibration,
+          COALESCE(b.send_push, 1) AS sendPush,
+          b.target_type AS targetType,
+          COALESCE(b.target_roles, '[]') AS targetRolesJson,
+          b.target_user_ids AS targetUserIdsJson,
+          b.buttons AS buttonsJson,
+          b.status, b.expires_at AS expiresAt,
+          b.auto_dismiss_seconds AS autoDismissSeconds,
+          b.created_at AS createdAt,
           b.updated_at AS updatedAt,
           u.display_name AS createdByName,
           (
@@ -178,6 +236,13 @@ export class StaffBroadcastRepository {
       .first<RawBroadcastRow>();
 
     if (!broadcast) return null;
+
+    let targetRoles: string[] = [];
+    try {
+      targetRoles = JSON.parse(broadcast.targetRolesJson);
+    } catch {
+      targetRoles = [];
+    }
 
     let targetUserIds: string[] = [];
     try {
@@ -214,6 +279,30 @@ export class StaffBroadcastRepository {
         .bind(broadcastId, storeId)
         .all<RawRecipientRow>();
       recipientRows = results ?? [];
+    } else if (broadcast.targetType === 'ROLE') {
+      if (targetRoles.length === 0) {
+        recipientRows = [];
+      } else {
+        const placeholders = targetRoles.map(() => '?').join(', ');
+        const { results } = await this.db
+          .prepare(
+            `SELECT
+              u.id AS userId, u.display_name AS displayName, u.username, r.name AS roleName,
+              d.status, d.delivered_at AS deliveredAt, d.responded_at AS respondedAt,
+              d.clicked_button_id AS clickedButtonId, d.clicked_button_label AS clickedButtonLabel
+            FROM store_memberships sm
+            JOIN users u ON u.id = sm.user_id
+            JOIN roles r ON r.id = sm.role_id AND r.store_id = sm.store_id
+            LEFT JOIN staff_broadcast_deliveries d
+              ON d.broadcast_id = ? AND d.employee_user_id = u.id
+            WHERE sm.store_id = ? AND sm.status = 'ACTIVE' AND sm.deleted_at IS NULL AND r.code <> 'OWNER'
+              AND r.name IN (${placeholders})
+            ORDER BY u.display_name COLLATE NOCASE`,
+          )
+          .bind(broadcastId, storeId, ...targetRoles)
+          .all<RawRecipientRow>();
+        recipientRows = results ?? [];
+      }
     } else {
       if (targetUserIds.length === 0) {
         recipientRows = [];
@@ -283,11 +372,17 @@ export class StaffBroadcastRepository {
       title: broadcast.title,
       message: broadcast.message,
       priority: broadcast.priority,
+      displayMode: broadcast.displayMode ?? 'MODAL_AND_TOAST',
+      soundMode: broadcast.soundMode ?? 'DEFAULT',
+      enableVibration: broadcast.enableVibration === undefined ? true : Boolean(broadcast.enableVibration),
+      sendPush: broadcast.sendPush === undefined ? true : Boolean(broadcast.sendPush),
       targetType: broadcast.targetType,
+      targetRoles,
       targetUserIds,
       buttons,
       status: broadcast.status,
       expiresAt: broadcast.expiresAt,
+      autoDismissSeconds: broadcast.autoDismissSeconds,
       createdAt: broadcast.createdAt,
       updatedAt: broadcast.updatedAt,
       createdByName: broadcast.createdByName,
@@ -312,6 +407,26 @@ export class StaffBroadcastRepository {
     return (result.meta?.changes ?? 0) > 0;
   }
 
+  async delete(storeId: string, broadcastId: string): Promise<boolean> {
+    const results = await this.db.batch([
+      this.db
+        .prepare(
+          `DELETE FROM staff_broadcast_deliveries
+           WHERE store_id = ? AND broadcast_id = ?`,
+        )
+        .bind(storeId, broadcastId),
+      this.db
+        .prepare(
+          `DELETE FROM staff_broadcast_notifications
+           WHERE store_id = ? AND id = ?`,
+        )
+        .bind(storeId, broadcastId),
+    ]);
+
+    const deleteBroadcastResult = results[1];
+    return (deleteBroadcastResult?.meta?.changes ?? 0) > 0;
+  }
+
   async getActiveBroadcastForStaff(
     storeId: string,
     employeeUserId: string,
@@ -320,10 +435,22 @@ export class StaffBroadcastRepository {
     const { results } = await this.db
       .prepare(
         `SELECT
-          b.id, b.title, b.message, b.priority, b.buttons AS buttonsJson,
-          b.target_type AS targetType, b.target_user_ids AS targetUserIdsJson,
-          b.created_at AS createdAt
+          b.id, b.title, b.message, b.priority,
+          COALESCE(b.display_mode, 'MODAL_AND_TOAST') AS displayMode,
+          COALESCE(b.sound_mode, 'DEFAULT') AS soundMode,
+          COALESCE(b.enable_vibration, 1) AS enableVibration,
+          b.auto_dismiss_seconds AS autoDismissSeconds,
+          b.buttons AS buttonsJson,
+          b.target_type AS targetType,
+          COALESCE(b.target_roles, '[]') AS targetRolesJson,
+          b.target_user_ids AS targetUserIdsJson,
+          b.created_at AS createdAt,
+          emp_r.name AS employeeRoleName
         FROM staff_broadcast_notifications b
+        LEFT JOIN store_memberships emp_sm
+          ON emp_sm.store_id = b.store_id AND emp_sm.user_id = ? AND emp_sm.status = 'ACTIVE'
+        LEFT JOIN roles emp_r
+          ON emp_r.id = emp_sm.role_id AND emp_r.store_id = b.store_id
         WHERE b.store_id = ?
           AND b.status = 'ACTIVE'
           AND (b.expires_at IS NULL OR b.expires_at > ?)
@@ -337,62 +464,155 @@ export class StaffBroadcastRepository {
           CASE b.priority WHEN 'URGENT' THEN 1 WHEN 'IMPORTANT' THEN 2 ELSE 3 END ASC,
           b.created_at DESC`,
       )
-      .bind(storeId, now, employeeUserId)
+      .bind(employeeUserId, storeId, now, employeeUserId)
       .all<{
         id: string;
         title: string;
         message: string;
-        priority: 'NORMAL' | 'IMPORTANT' | 'URGENT';
+        priority: BroadcastPriority;
+        displayMode: BroadcastDisplayMode;
+        soundMode: BroadcastSoundMode;
+        enableVibration: number;
+        autoDismissSeconds: number | null;
         buttonsJson: string;
-        targetType: 'ALL' | 'SPECIFIC';
+        targetType: BroadcastTargetType;
+        targetRolesJson: string;
         targetUserIdsJson: string;
         createdAt: number;
+        employeeRoleName: string | null;
       }>();
 
     for (const row of results ?? []) {
-      if (row.targetType === 'ALL') {
-        let buttons: BroadcastButtonDto[] = [];
-        try {
-          buttons = JSON.parse(row.buttonsJson);
-        } catch {
-          buttons = [];
-        }
-        return {
-          id: row.id,
-          title: row.title,
-          message: row.message,
-          priority: row.priority,
-          buttons,
-          createdAt: row.createdAt,
-        };
-      }
-
-      let targetUserIds: string[] = [];
+      let buttons: BroadcastButtonDto[] = [];
       try {
-        targetUserIds = JSON.parse(row.targetUserIdsJson);
+        buttons = JSON.parse(row.buttonsJson);
       } catch {
-        targetUserIds = [];
+        buttons = [];
       }
 
-      if (targetUserIds.includes(employeeUserId)) {
-        let buttons: BroadcastButtonDto[] = [];
+      const baseDto: PosActiveBroadcastDto = {
+        id: row.id,
+        title: row.title,
+        message: row.message,
+        priority: row.priority,
+        displayMode: row.displayMode ?? 'MODAL_AND_TOAST',
+        soundMode: row.soundMode ?? 'DEFAULT',
+        enableVibration: row.enableVibration === undefined ? true : Boolean(row.enableVibration),
+        autoDismissSeconds: row.autoDismissSeconds ?? null,
+        buttons,
+        createdAt: row.createdAt,
+      };
+
+      if (row.targetType === 'ALL') {
+        return baseDto;
+      }
+
+      if (row.targetType === 'ROLE') {
+        let targetRoles: string[] = [];
         try {
-          buttons = JSON.parse(row.buttonsJson);
+          targetRoles = JSON.parse(row.targetRolesJson);
         } catch {
-          buttons = [];
+          targetRoles = [];
         }
-        return {
-          id: row.id,
-          title: row.title,
-          message: row.message,
-          priority: row.priority,
-          buttons,
-          createdAt: row.createdAt,
-        };
+        if (row.employeeRoleName && targetRoles.includes(row.employeeRoleName)) {
+          return baseDto;
+        }
+      }
+
+      if (row.targetType === 'SPECIFIC') {
+        let targetUserIds: string[] = [];
+        try {
+          targetUserIds = JSON.parse(row.targetUserIdsJson);
+        } catch {
+          targetUserIds = [];
+        }
+        if (targetUserIds.includes(employeeUserId)) {
+          return baseDto;
+        }
       }
     }
 
     return null;
+  }
+
+  async getStoreSettings(storeId: string): Promise<StoreBroadcastSettingsDto> {
+    const row = await this.db
+      .prepare(
+        `SELECT
+          default_priority AS defaultPriority,
+          default_display_mode AS defaultDisplayMode,
+          default_sound_mode AS defaultSoundMode,
+          default_enable_vibration AS defaultEnableVibration,
+          default_send_push AS defaultSendPush,
+          default_auto_dismiss_seconds AS defaultAutoDismissSeconds
+        FROM store_broadcast_settings
+        WHERE store_id = ?
+        LIMIT 1`,
+      )
+      .bind(storeId)
+      .first<{
+        defaultPriority: BroadcastPriority;
+        defaultDisplayMode: BroadcastDisplayMode;
+        defaultSoundMode: BroadcastSoundMode;
+        defaultEnableVibration: number;
+        defaultSendPush: number;
+        defaultAutoDismissSeconds: number | null;
+      }>();
+
+    if (!row) {
+      return {
+        defaultPriority: 'NORMAL',
+        defaultDisplayMode: 'MODAL_AND_TOAST',
+        defaultSoundMode: 'DEFAULT',
+        defaultEnableVibration: true,
+        defaultSendPush: true,
+        defaultAutoDismissSeconds: null,
+      };
+    }
+
+    return {
+      defaultPriority: row.defaultPriority,
+      defaultDisplayMode: row.defaultDisplayMode,
+      defaultSoundMode: row.defaultSoundMode,
+      defaultEnableVibration: Boolean(row.defaultEnableVibration),
+      defaultSendPush: Boolean(row.defaultSendPush),
+      defaultAutoDismissSeconds: row.defaultAutoDismissSeconds,
+    };
+  }
+
+  async updateStoreSettings(
+    storeId: string,
+    settings: UpdateStoreBroadcastSettingsInput,
+    now: number,
+  ): Promise<StoreBroadcastSettingsDto> {
+    await this.db
+      .prepare(
+        `INSERT INTO store_broadcast_settings (
+          store_id, default_priority, default_display_mode, default_sound_mode,
+          default_enable_vibration, default_send_push, default_auto_dismiss_seconds, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(store_id) DO UPDATE SET
+          default_priority = excluded.default_priority,
+          default_display_mode = excluded.default_display_mode,
+          default_sound_mode = excluded.default_sound_mode,
+          default_enable_vibration = excluded.default_enable_vibration,
+          default_send_push = excluded.default_send_push,
+          default_auto_dismiss_seconds = excluded.default_auto_dismiss_seconds,
+          updated_at = excluded.updated_at`,
+      )
+      .bind(
+        storeId,
+        settings.defaultPriority,
+        settings.defaultDisplayMode,
+        settings.defaultSoundMode,
+        settings.defaultEnableVibration ? 1 : 0,
+        settings.defaultSendPush ? 1 : 0,
+        settings.defaultAutoDismissSeconds ?? null,
+        now,
+      )
+      .run();
+
+    return this.getStoreSettings(storeId);
   }
 
   async markDelivered(
@@ -401,6 +621,12 @@ export class StaffBroadcastRepository {
     employeeUserId: string,
     now: number,
   ): Promise<void> {
+    const exists = await this.db
+      .prepare('SELECT 1 FROM staff_broadcast_notifications WHERE store_id = ? AND id = ?')
+      .bind(storeId, broadcastId)
+      .first();
+    if (!exists) return;
+
     const id = `sbd_${crypto.randomUUID()}`;
     await this.db
       .prepare(
@@ -421,6 +647,12 @@ export class StaffBroadcastRepository {
     buttonLabel: string,
     now: number,
   ): Promise<void> {
+    const exists = await this.db
+      .prepare('SELECT 1 FROM staff_broadcast_notifications WHERE store_id = ? AND id = ?')
+      .bind(storeId, broadcastId)
+      .first();
+    if (!exists) return;
+
     const id = `sbd_${crypto.randomUUID()}`;
     await this.db
       .prepare(
@@ -435,18 +667,7 @@ export class StaffBroadcastRepository {
           clicked_button_label = excluded.clicked_button_label,
           updated_at = excluded.updated_at`,
       )
-      .bind(
-        id,
-        storeId,
-        broadcastId,
-        employeeUserId,
-        now,
-        now,
-        buttonId,
-        buttonLabel,
-        now,
-        now,
-      )
+      .bind(id, storeId, broadcastId, employeeUserId, now, now, buttonId, buttonLabel, now, now)
       .run();
   }
 }

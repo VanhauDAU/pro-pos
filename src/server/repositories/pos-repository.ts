@@ -125,6 +125,7 @@ export interface SaleCatalogRow {
   categoryId: string | null;
   categoryName: string | null;
   variantId: string;
+  displayCode: string;
   variantName: string;
   salePriceVnd: number | null;
   promptPrice: 0 | 1;

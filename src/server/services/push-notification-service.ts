@@ -12,7 +12,8 @@ export interface StorePushNotification {
     | 'ORDER_PAID'
     | 'PRINT_COMPLETED'
     | 'PRINT_FAILED'
-    | 'PRINT_UNCERTAIN';
+    | 'PRINT_UNCERTAIN'
+    | 'STAFF_BROADCAST';
   soundType?:
     | 'NEW_QR_ORDER'
     | 'CALL_STAFF'

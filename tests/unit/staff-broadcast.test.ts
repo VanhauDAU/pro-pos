@@ -3,6 +3,8 @@ import {
   broadcastButtonSchema,
   createStaffBroadcastSchema,
   posBroadcastRespondSchema,
+  storeBroadcastSettingsSchema,
+  updateStoreBroadcastSettingsSchema,
 } from '../../src/contracts/staff-broadcast';
 
 describe('Staff Broadcast Contracts & Validation', () => {
@@ -121,5 +123,51 @@ describe('Staff Broadcast Contracts & Validation', () => {
         buttonLabel: 'Label',
       }),
     ).toThrow();
+  });
+
+  it('validates store broadcast settings and update schemas', () => {
+    const defaultSettings = storeBroadcastSettingsSchema.parse({});
+    expect(defaultSettings).toEqual({
+      defaultPriority: 'NORMAL',
+      defaultDisplayMode: 'MODAL_AND_TOAST',
+      defaultSoundMode: 'DEFAULT',
+      defaultEnableVibration: true,
+      defaultSendPush: true,
+      defaultAutoDismissSeconds: null,
+    });
+
+    // Update with prefixed fields
+    const updatedPrefixed = updateStoreBroadcastSettingsSchema.parse({
+      defaultPriority: 'URGENT',
+      defaultDisplayMode: 'TOAST_ONLY',
+      defaultSoundMode: 'ALARM',
+      defaultEnableVibration: false,
+      defaultSendPush: false,
+      defaultAutoDismissSeconds: 30,
+    });
+    expect(updatedPrefixed.defaultPriority).toBe('URGENT');
+    expect(updatedPrefixed.defaultDisplayMode).toBe('TOAST_ONLY');
+    expect(updatedPrefixed.defaultSoundMode).toBe('ALARM');
+    expect(updatedPrefixed.defaultEnableVibration).toBe(false);
+    expect(updatedPrefixed.defaultSendPush).toBe(false);
+    expect(updatedPrefixed.defaultAutoDismissSeconds).toBe(30);
+
+    // Update with unprefixed fields
+    const updatedUnprefixed = updateStoreBroadcastSettingsSchema.parse({
+      priority: 'IMPORTANT',
+      displayMode: 'MODAL_BLOCKING',
+      soundMode: 'CHIME',
+      enableVibration: true,
+      sendPush: true,
+      autoDismissSeconds: null,
+    });
+    expect(updatedUnprefixed.priority).toBe('IMPORTANT');
+    expect(updatedUnprefixed.displayMode).toBe('MODAL_BLOCKING');
+    expect(updatedUnprefixed.soundMode).toBe('CHIME');
+    expect(updatedUnprefixed.autoDismissSeconds).toBeNull();
+
+    // Partial update
+    const emptyUpdate = updateStoreBroadcastSettingsSchema.parse({});
+    expect(emptyUpdate).toEqual({});
   });
 });

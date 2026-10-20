@@ -28974,6 +28974,10 @@ body {
    Ensures toasts appear below the mobile header and never block the Back button
    ========================================================================== */
 
+[data-sonner-toaster] {
+  z-index: 100000 !important;
+}
+
 @media (max-width: 768px) {
   /* Sonner Toaster container: starts below header, non-blocking click-through */
   [data-sonner-toaster] {
@@ -28982,6 +28986,7 @@ body {
     left: 16px !important;
     width: calc(100% - 32px) !important;
     pointer-events: none !important;
+    z-index: 100000 !important;
   }
 
   [data-sonner-toaster] [data-sonner-toast] {

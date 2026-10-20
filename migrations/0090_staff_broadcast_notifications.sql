@@ -7,7 +7,7 @@ CREATE TABLE staff_broadcast_notifications (
   title TEXT NOT NULL,
   message TEXT NOT NULL,
   priority TEXT NOT NULL DEFAULT 'NORMAL' CHECK (priority IN ('NORMAL', 'IMPORTANT', 'URGENT')),
-  target_type TEXT NOT NULL DEFAULT 'ALL' CHECK (target_type IN ('ALL', 'SPECIFIC')),
+  target_type TEXT NOT NULL DEFAULT 'ALL' CHECK (target_type IN ('ALL', 'ROLE', 'SPECIFIC')),
   target_user_ids TEXT NOT NULL DEFAULT '[]',
   buttons TEXT NOT NULL DEFAULT '[]',
   status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'CANCELLED', 'EXPIRED')),

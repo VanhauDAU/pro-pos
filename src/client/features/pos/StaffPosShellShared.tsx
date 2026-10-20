@@ -302,17 +302,144 @@ export function PosNotificationsProvider({ children }: { children: React.ReactNo
     const id = window.setTimeout(warm, 1_000);
     return () => window.clearTimeout(id);
   }, [realtimeStatus]);
+  const queryClient = useQueryClient();
+  const broadcastPollingInterval = usePosPollingInterval(15_000);
   const activeBroadcast = useQuery({
     queryKey: ['pos-active-broadcast'],
     queryFn: () => apiRequest<PosActiveBroadcastDto | null>('/api/v1/pos/broadcasts/active'),
-    staleTime: 30_000,
+    staleTime: 5_000,
     refetchOnMount: true,
+    refetchInterval: broadcastPollingInterval,
   });
+
+  const lastToastedBroadcastIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const broadcast = activeBroadcast.data;
+    if (!broadcast) {
+      if (lastToastedBroadcastIdRef.current) {
+        toast.dismiss(`broadcast-${lastToastedBroadcastIdRef.current}`);
+        lastToastedBroadcastIdRef.current = null;
+      }
+      return;
+    }
+
+    if (broadcast.id !== lastToastedBroadcastIdRef.current) {
+      lastToastedBroadcastIdRef.current = broadcast.id;
+
+      // Haptic feedback / vibrate on mobile phones if enabled
+      if (
+        broadcast.enableVibration !== false &&
+        typeof navigator !== 'undefined' &&
+        'vibrate' in navigator
+      ) {
+        try {
+          if (broadcast.priority === 'URGENT' || broadcast.soundMode === 'ALARM') {
+            navigator.vibrate([200, 100, 200, 100, 300]);
+          } else {
+            navigator.vibrate([150, 80, 150]);
+          }
+        } catch {
+          // Non-blocking
+        }
+      }
+
+      // If TOAST_ONLY, play sound here since modal won't be mounted
+      if (broadcast.displayMode === 'TOAST_ONLY' && broadcast.soundMode !== 'SILENT') {
+        if (broadcast.soundMode === 'ALARM' || broadcast.priority === 'URGENT') {
+          playPosSound('CALL_STAFF');
+        } else {
+          playPosSound('NOTIFICATION_CHIME');
+        }
+      }
+
+      const priorityPrefix =
+        broadcast.priority === 'URGENT'
+          ? '🚨 [Khẩn cấp] '
+          : broadcast.priority === 'IMPORTANT'
+            ? '⚠️ [Quan trọng] '
+            : '📢 ';
+
+      const title = `${priorityPrefix}${broadcast.title}`;
+      const description = broadcast.message;
+      const toastId = `broadcast-${broadcast.id}`;
+      const duration = broadcast.autoDismissSeconds
+        ? broadcast.autoDismissSeconds * 1000
+        : broadcast.priority === 'URGENT'
+          ? 12_000
+          : broadcast.priority === 'IMPORTANT'
+            ? 10_000
+            : 8_000;
+
+      const primaryButton = broadcast.buttons?.[0];
+      const toastAction = primaryButton
+        ? {
+            label: primaryButton.label,
+            onClick: () => {
+              if (primaryButton.action === 'LINK' && primaryButton.url) {
+                window.open(primaryButton.url, '_blank', 'noopener,noreferrer');
+              }
+              void apiRequest(`/api/v1/pos/broadcasts/${broadcast.id}/respond`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(authContext.data?.csrfToken
+                    ? { 'X-CSRF-Token': authContext.data.csrfToken }
+                    : {}),
+                },
+                body: JSON.stringify({
+                  buttonId: primaryButton.id,
+                  buttonLabel: primaryButton.label,
+                }),
+              }).finally(() => {
+                void activeBroadcast.refetch();
+              });
+            },
+          }
+        : undefined;
+
+      if (broadcast.priority === 'URGENT') {
+        toast.error(title, {
+          id: toastId,
+          description,
+          duration,
+          action: toastAction,
+        });
+      } else if (broadcast.priority === 'IMPORTANT') {
+        toast.warning(title, {
+          id: toastId,
+          description,
+          duration,
+          action: toastAction,
+        });
+      } else {
+        toast.info(title, {
+          id: toastId,
+          description,
+          duration,
+          action: toastAction,
+        });
+      }
+    }
+  }, [activeBroadcast.data, authContext.data?.csrfToken, activeBroadcast]);
+
+  useEffect(() => {
+    const handleBroadcastEvent = () => {
+      void queryClient.invalidateQueries({
+        queryKey: ['pos-active-broadcast'],
+        refetchType: 'active',
+      });
+    };
+    window.addEventListener('propos:staff-broadcast', handleBroadcastEvent);
+    return () => {
+      window.removeEventListener('propos:staff-broadcast', handleBroadcastEvent);
+    };
+  }, [queryClient]);
 
   return (
     <PosNotificationsContext.Provider value={value}>
       <PosNotificationWatcher />
-      {activeBroadcast.data ? (
+      {activeBroadcast.data && activeBroadcast.data.displayMode !== 'TOAST_ONLY' ? (
         <StaffBroadcastModal
           broadcast={activeBroadcast.data}
           csrfToken={authContext.data?.csrfToken}

@@ -135,7 +135,7 @@ import { MobileAddDishTab } from './MobileAddDishTab';
 import { closedOrderExit, useClosedOrderExit } from './useClosedOrderExit';
 import { getPosCustomerAccess } from './pos-customer-access';
 import { PosAppSplash } from './PosAppSplash';
-import { PosThemeOverlay, posThemeShellClass, usePosTheme } from './PosTheme';
+import { FestiveMusicToggle, PosThemeOverlay, posThemeShellClass, usePosTheme } from './PosTheme';
 import { StaffDateTimeInput } from './StaffDateTimeInput';
 import { toast } from 'sonner';
 import type { CustomerSummary } from '@contracts/customer';
@@ -12930,6 +12930,7 @@ function StaffPosPortalReady({ bootstrap }: { bootstrap: AppBootstrapResponse })
             {!isFullScreen ? (
               <StaffHeader
                 context={auth.data}
+                actionsSlot={<FestiveMusicToggle theme={posTheme} />}
                 onOpenNotifications={() => setNotificationCenterOpen(true)}
               />
             ) : null}

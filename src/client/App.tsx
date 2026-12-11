@@ -43,18 +43,32 @@ let staffPosPortalPagePromise: Promise<StaffPosPortalModule> | null = null;
 let staffPosAreasPagePromise: Promise<StaffPosAreasModule> | null = null;
 
 function loadStaffPosPortalPage() {
-  staffPosPortalPagePromise ??= import('@client/features/pos/StaffPosPortalPage').then((module) => {
-    staffPosPortalModule = module;
-    return module;
-  });
+  staffPosPortalPagePromise ??= import('@client/features/pos/StaffPosPortalPage').then(
+    (module) => {
+      staffPosPortalModule = module;
+      return module;
+    },
+    (error: unknown) => {
+      // Let the next attempt fetch again instead of replaying a failed download.
+      staffPosPortalPagePromise = null;
+      throw error;
+    },
+  );
   return staffPosPortalPagePromise;
 }
 
 function loadStaffPosAreasPage() {
-  staffPosAreasPagePromise ??= import('@client/features/pos/StaffPosAreasPage').then((module) => {
-    staffPosAreasModule = module;
-    return module;
-  });
+  staffPosAreasPagePromise ??= import('@client/features/pos/StaffPosAreasPage').then(
+    (module) => {
+      staffPosAreasModule = module;
+      return module;
+    },
+    (error: unknown) => {
+      // Let the next attempt fetch again instead of replaying a failed download.
+      staffPosAreasPagePromise = null;
+      throw error;
+    },
+  );
   return staffPosAreasPagePromise;
 }
 
@@ -69,9 +83,45 @@ function preloadFestiveLayer() {
   });
 }
 
+let realtimeProviderPromise: Promise<typeof import('@client/realtime/RealtimeProvider')> | null =
+  null;
+let realtimeProviderModule: typeof import('@client/realtime/RealtimeProvider') | null = null;
+
+/** Both POS screens need it, so it loads alongside whichever screen opens first. */
+function loadRealtimeProvider() {
+  realtimeProviderPromise ??= import('@client/realtime/RealtimeProvider').then((module) => {
+    realtimeProviderModule = module;
+    return module;
+  });
+  return realtimeProviderPromise;
+}
+
+const ORDER_SCREEN_PRELOAD_DELAY_MS = 1_500;
+
+function preloadOrderScreenWhenIdle() {
+  if (staffPosPortalPagePromise) return;
+  window.setTimeout(() => {
+    const schedule =
+      window.requestIdleCallback ??
+      ((callback: IdleRequestCallback) => window.setTimeout(callback, 0));
+    schedule(() => void loadStaffPosPortalPage().catch(() => undefined), { timeout: 5_000 });
+  }, ORDER_SCREEN_PRELOAD_DELAY_MS);
+}
+
+const surfaceReadyPromises = new Map<AppBootstrapSurface, Promise<unknown>>();
+
+/** Same promise for the same surface on every render: StaffPosRoute's effect depends on it. */
 function preloadStaffPosSurface(surface: AppBootstrapSurface) {
   preloadFestiveLayer();
-  return surface === 'areas' ? loadStaffPosAreasPage() : loadStaffPosPortalPage();
+  let ready = surfaceReadyPromises.get(surface);
+  if (!ready) {
+    const page = surface === 'areas' ? loadStaffPosAreasPage() : loadStaffPosPortalPage();
+    ready = Promise.all([page, loadRealtimeProvider()]);
+    // A failed load must be retryable on the next render.
+    ready.catch(() => surfaceReadyPromises.delete(surface));
+    surfaceReadyPromises.set(surface, ready);
+  }
+  return ready;
 }
 
 function posBootstrapSurface(pathname: string): AppBootstrapSurface {
@@ -103,6 +153,7 @@ function StaffPosRoute() {
     surface === 'areas'
       ? staffPosAreasModule?.StaffPosAreasPage
       : staffPosPortalModule?.StaffPosPortalPage;
+  const RealtimeProvider = realtimeProviderModule?.RealtimeProvider;
 
   useEffect(() => {
     let cancelled = false;
@@ -112,6 +163,9 @@ function StaffPosRoute() {
       .then(() => {
         // A POS opened straight on a table still returns to the list without a loading splash.
         if (surface === 'shell') void loadStaffPosAreasPage().catch(() => undefined);
+        // The table list opens first; fetch the order screen while the cashier looks at it,
+        // so the first table tap does not wait for its chunk and stylesheet.
+        if (surface === 'areas') preloadOrderScreenWhenIdle();
         if (!cancelled) setSurfaceModuleVersion((version) => version + 1);
       })
       .catch((error: unknown) => {
@@ -192,7 +246,7 @@ function StaffPosRoute() {
     );
   }
 
-  if (bootstrap.isLoading || !bootstrap.data || !SurfacePage) {
+  if (bootstrap.isLoading || !bootstrap.data || !SurfacePage || !RealtimeProvider) {
     return <PosAppSplash message="Đang nạp dữ liệu POS..." />;
   }
 
@@ -207,21 +261,25 @@ function StaffPosRoute() {
     retryBootstrap: () => void bootstrap.refetch(),
   };
 
+  // Above the keyed transition: switching between the table list and an order keeps one
+  // realtime connection instead of closing it and waiting for a new leader lease.
   return (
-    <AnimatePresence mode="popLayout" initial={false}>
-      <motion.div
-        key={surface === 'areas' ? 'areas-screen' : 'portal-screen'}
-        className="staff-pos-surface-wrapper"
-        initial={{ opacity: enterInstantly ? 1 : 0 }}
-        animate={{
-          opacity: 1,
-          transition: { duration: enterInstantly ? 0 : 0.14 },
-        }}
-        exit={{ opacity: 0, transition: { duration: 0.12 } }}
-      >
-        <SurfacePage {...startupProps} />
-      </motion.div>
-    </AnimatePresence>
+    <RealtimeProvider>
+      <AnimatePresence mode="popLayout" initial={false}>
+        <motion.div
+          key={surface === 'areas' ? 'areas-screen' : 'portal-screen'}
+          className="staff-pos-surface-wrapper"
+          initial={{ opacity: enterInstantly ? 1 : 0 }}
+          animate={{
+            opacity: 1,
+            transition: { duration: enterInstantly ? 0 : 0.14 },
+          }}
+          exit={{ opacity: 0, transition: { duration: 0.12 } }}
+        >
+          <SurfacePage {...startupProps} />
+        </motion.div>
+      </AnimatePresence>
+    </RealtimeProvider>
   );
 }
 

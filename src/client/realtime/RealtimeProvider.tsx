@@ -30,6 +30,7 @@ type RealtimeCoordinatorMessage =
   | { type: 'STATUS'; status: RealtimeConnectionStatus }
   | { type: 'SERVER_TIME'; offsetMs: number }
   | { type: 'EVENTS'; events: RealtimeEventV1[] }
+  | { type: 'SYNCED'; cursor: number }
   | { type: 'PUSH_PROMPT_REQUESTED' }
   | { type: 'STAFF_PRESENCE'; userId: string; isOnline: boolean; lastSeenAt: number }
   | { type: 'STAFF_PRESENCE_BATCH'; onlineUserIds: string[] }
@@ -38,7 +39,21 @@ type RealtimeCoordinatorMessage =
       frame: Extract<RealtimeServerFrame, { type: 'staff_broadcast' }>;
     };
 
+/** True below a RealtimeProvider, so a nested one does not open a second connection. */
+const RealtimeHostedContext = createContext(false);
+
+/**
+ * Owns the store's realtime connection. The POS route mounts one above its screen transition
+ * so opening or leaving a table keeps the socket; the providers the screens still render
+ * themselves then pass through.
+ */
 export function RealtimeProvider({ children }: { children: React.ReactNode }) {
+  const hosted = useContext(RealtimeHostedContext);
+  if (hosted) return children;
+  return <RealtimeConnectionProvider>{children}</RealtimeConnectionProvider>;
+}
+
+function RealtimeConnectionProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<RealtimeConnectionStatus>('DISABLED');
   const [serverTimeOffsetMs, setServerTimeOffsetMs] = useState(0);
@@ -113,6 +128,9 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
       (staffBroadcastFrame) => {
         if (leader) post({ type: 'STAFF_BROADCAST', frame: staffBroadcastFrame });
       },
+      (cursor) => {
+        if (leader) post({ type: 'SYNCED', cursor });
+      },
     );
 
     const receive = (message: RealtimeCoordinatorMessage) => {
@@ -120,6 +138,7 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
       if (message.type === 'STATUS') setStatus(message.status);
       if (message.type === 'SERVER_TIME') setServerTimeOffsetMs(message.offsetMs);
       if (message.type === 'EVENTS') client.receiveBroadcastEvents(message.events);
+      if (message.type === 'SYNCED') client.catchUpWithLeader(message.cursor);
       if (message.type === 'STAFF_PRESENCE') {
         client.applyStaffPresence(message.userId, message.isOnline, message.lastSeenAt);
       }
@@ -242,7 +261,11 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
   }, [enabled, queryClient, storeId]);
 
   const value = useMemo(() => ({ status, serverTimeOffsetMs }), [serverTimeOffsetMs, status]);
-  return <RealtimeContext.Provider value={value}>{children}</RealtimeContext.Provider>;
+  return (
+    <RealtimeHostedContext.Provider value>
+      <RealtimeContext.Provider value={value}>{children}</RealtimeContext.Provider>
+    </RealtimeHostedContext.Provider>
+  );
 }
 
 export function useRealtime() {

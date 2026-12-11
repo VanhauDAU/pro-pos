@@ -1,6 +1,8 @@
 import { QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { RealtimeEventV1 } from '@contracts/realtime';
+import { REALTIME_UPDATE_REQUIRED_EVENT } from '@client/lib/app-update-events';
 import { PosRealtimeClient } from '@client/realtime/client';
 
 const notificationMocks = vi.hoisted(() => ({
@@ -93,6 +95,40 @@ class MockWebSocket {
   }
 }
 
+function readyFrame(toSequence = 0) {
+  return {
+    type: 'ready',
+    connectionId: 'connection-1',
+    serverNowMs: Date.now(),
+    reauthAtMs: Date.now() + 5 * 60_000,
+    schemaVersion: 1,
+    sync: {
+      mode: 'REPLAY',
+      fromSequence: 0,
+      toSequence,
+      serverNowMs: Date.now(),
+      events: [],
+    },
+  };
+}
+
+function orderEvent(sequence: number): RealtimeEventV1 {
+  return {
+    schemaVersion: 1 as const,
+    eventId: `event-${sequence}`,
+    sequence,
+    type: 'pos.order.changed' as const,
+    storeId: 'store-1',
+    aggregate: { type: 'ORDER' as const, id: 'order-1', version: sequence },
+    occurredAtMs: Date.now(),
+    actor: null,
+    deviceId: null,
+    clientMutationId: null,
+    topics: ['pos.orders'],
+    data: { reason: 'ITEM_UPDATED' },
+  } as RealtimeEventV1;
+}
+
 function createClient() {
   const queryClient = new QueryClient();
   vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined);
@@ -106,12 +142,23 @@ describe('PosRealtimeClient connection lifecycle', () => {
     MockWebSocket.instances.length = 0;
     vi.stubGlobal('sessionStorage', createSessionStorage());
     vi.stubGlobal('WebSocket', MockWebSocket);
+    const windowEvents = new EventTarget();
     vi.stubGlobal('window', {
       location: { origin: 'https://pos.example.test', protocol: 'https:' },
       setTimeout: globalThis.setTimeout,
       clearTimeout: globalThis.clearTimeout,
       setInterval: globalThis.setInterval,
       clearInterval: globalThis.clearInterval,
+      addEventListener: windowEvents.addEventListener.bind(windowEvents),
+      removeEventListener: windowEvents.removeEventListener.bind(windowEvents),
+      dispatchEvent: windowEvents.dispatchEvent.bind(windowEvents),
+    });
+    const documentEvents = new EventTarget();
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      addEventListener: documentEvents.addEventListener.bind(documentEvents),
+      removeEventListener: documentEvents.removeEventListener.bind(documentEvents),
+      dispatchEvent: documentEvents.dispatchEvent.bind(documentEvents),
     });
     notificationMocks.success.mockClear();
     notificationMocks.error.mockClear();
@@ -332,6 +379,101 @@ describe('PosRealtimeClient connection lifecycle', () => {
 
     expect(testCase.notify).toHaveBeenCalledWith(expect.stringContaining(testCase.message));
     expect(notificationMocks.playPosSound).toHaveBeenCalledOnce();
+  });
+
+  it('drops a connection that stopped answering pings and reconnects', async () => {
+    const client = createClient();
+    client.start();
+    const socket = MockWebSocket.instances[0]!;
+    socket.open();
+    socket.serverMessage(readyFrame());
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Pings go out but nothing comes back (half-open socket after a Wi-Fi switch).
+    await vi.advanceTimersByTimeAsync(75_000);
+    expect(socket.closeCalls.at(-1)?.code).toBe(4000);
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(MockWebSocket.instances).toHaveLength(2);
+  });
+
+  it('probes the socket when the app returns to the foreground', async () => {
+    const client = createClient();
+    client.start();
+    const socket = MockWebSocket.instances[0]!;
+    socket.open();
+    socket.serverMessage(readyFrame());
+    await vi.advanceTimersByTimeAsync(0);
+
+    window.dispatchEvent(new Event('online'));
+    expect(socket.sent.at(-1)).toBe('{"type":"ping"}');
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(socket.closeCalls.at(-1)?.code).toBe(4000);
+  });
+
+  it('keeps a socket that answers the resume probe', async () => {
+    const client = createClient();
+    client.start();
+    const socket = MockWebSocket.instances[0]!;
+    socket.open();
+    socket.serverMessage(readyFrame());
+    await vi.advanceTimersByTimeAsync(0);
+
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(100);
+    socket.serverMessage({ type: 'pong' });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(socket.closeCalls).toHaveLength(0);
+  });
+
+  it('stops reconnecting and asks for a reload on a realtime schema mismatch', async () => {
+    const onStatus = vi.fn();
+    const updateRequired = vi.fn();
+    window.addEventListener(REALTIME_UPDATE_REQUIRED_EVENT, updateRequired);
+    const queryClient = new QueryClient();
+    const client = new PosRealtimeClient('store-1', queryClient, onStatus, vi.fn());
+    client.start();
+    const socket = MockWebSocket.instances[0]!;
+    socket.open();
+    socket.serverMessage({ ...readyFrame(), schemaVersion: 999 });
+    socket.serverClose(4406, 'Realtime schema mismatch', true);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(MockWebSocket.instances).toHaveLength(1);
+    expect(updateRequired).toHaveBeenCalledOnce();
+    expect(onStatus).toHaveBeenLastCalledWith('RECONNECTING');
+  });
+
+  it('a follower tab keeps applying events after a sequence gap', async () => {
+    sessionStorage.setItem('propos:realtime:store-1:cursor', '4');
+    const queryClient = new QueryClient();
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined);
+    // Never started: followers only receive events the leader broadcasts.
+    const client = new PosRealtimeClient('store-1', queryClient, vi.fn(), vi.fn());
+
+    client.receiveBroadcastEvents([orderEvent(7)]);
+    client.receiveBroadcastEvents([orderEvent(8)]);
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(sessionStorage.getItem('propos:realtime:store-1:cursor')).toBe('8');
+    // A full refetch for the missed events, then normal topic invalidation.
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ predicate: expect.any(Function) }),
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ['pos-overview'] }),
+    );
+  });
+
+  it('a follower tab catches up after the leader resynchronized', () => {
+    sessionStorage.setItem('propos:realtime:store-1:cursor', '4');
+    const queryClient = new QueryClient();
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined);
+    const client = new PosRealtimeClient('store-1', queryClient, vi.fn(), vi.fn());
+
+    client.catchUpWithLeader(12);
+
+    expect(sessionStorage.getItem('propos:realtime:store-1:cursor')).toBe('12');
+    expect(invalidateSpy).toHaveBeenCalledOnce();
   });
 
   it('invalidates pos-active-broadcast and dispatches event when staff_broadcast frame arrives', async () => {

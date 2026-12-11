@@ -8,6 +8,7 @@ import { BrowserRouter } from 'react-router';
 import { App } from './App';
 import { ApiError, forceStaffLogout } from './lib/api';
 import { initPosPerformanceMonitoring } from './lib/pos-performance';
+import { whenNoMutationInFlight } from './lib/request-activity';
 
 const PRELOAD_RECOVERY_KEY = 'propos-preload-recovery-at';
 
@@ -16,7 +17,8 @@ window.addEventListener('vite:preloadError', (event) => {
   if (Date.now() - lastRecoveryAt < 10_000) return;
   event.preventDefault();
   window.sessionStorage.setItem(PRELOAD_RECOVERY_KEY, String(Date.now()));
-  window.location.reload();
+  // A stale chunk after a deploy: reload, but never in the middle of a save or payment.
+  void whenNoMutationInFlight().then(() => window.location.reload());
 });
 
 const handleGlobalAuthError = (error: unknown) => {

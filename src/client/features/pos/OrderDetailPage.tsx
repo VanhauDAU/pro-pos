@@ -378,14 +378,6 @@ export function OrderDetailPage({
     },
   });
 
-  // Realtime clock update for OPEN orders
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setNow(Date.now() + serverTimeOffsetMs);
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [serverTimeOffsetMs]);
-
   const detailQuery = useQuery({
     queryKey: ['pos-order-detail', targetOrderId],
     queryFn: ({ signal }) =>
@@ -396,6 +388,17 @@ export function OrderDetailPage({
   });
 
   const data = detailQuery.data;
+  const isOpenOrder = data?.order.status === 'OPEN';
+
+  // Live clock only matters while the order is still OPEN; paid/cancelled invoices are static.
+  useEffect(() => {
+    if (!isOpenOrder) return undefined;
+    setNow(Date.now() + serverTimeOffsetMs);
+    const timer = setInterval(() => {
+      setNow(Date.now() + serverTimeOffsetMs);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isOpenOrder, serverTimeOffsetMs]);
   const invoicePromotions = useMemo(() => {
     if (!data?.invoice?.snapshotJson) return [];
     try {

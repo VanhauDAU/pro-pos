@@ -9,6 +9,7 @@ import {
   type RealtimeSyncResponse,
 } from '@contracts/realtime';
 import { apiRequest } from '@client/lib/api';
+import { REALTIME_UPDATE_REQUIRED_EVENT } from '@client/lib/app-update-events';
 import { playPosSound } from '@client/lib/sound';
 import { recordPwaPrintTcpStart } from '@client/lib/print-performance';
 import type { PosOverviewOrder, PosOverviewSnapshot, PosOverviewTable } from '@contracts/pos';
@@ -49,6 +50,13 @@ function formatPrintDocumentName(documentType?: string, printerRole?: string | n
 
 const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
 const STABLE_CONNECTION_MS = 10_000;
+const PING_INTERVAL_MS = 25_000;
+/** No frame (pong included) for this long means the socket is half-open: drop it. */
+const SILENT_CONNECTION_MS = 2 * PING_INTERVAL_MS + 5_000;
+/** After the app comes back to the foreground or online, a ping must be answered this fast. */
+const RESUME_PROBE_MS = 5_000;
+/** Close code the client uses when it gives up on a connection it considers dead. */
+const DEAD_CONNECTION_CLOSE_CODE = 4000;
 
 function logRealtime(
   level: 'info' | 'warn',
@@ -77,6 +85,10 @@ export class PosRealtimeClient {
   private bufferedEvents: RealtimeEventV1[] = [];
   private readonly seenEventIds = new Set<string>();
   private cursor: number | null;
+  private lastFrameAt = 0;
+  private probeTimer: number | null = null;
+  private hiddenAt: number | null = null;
+  private schemaMismatch = false;
 
   private serverTimeOffset = 0;
 
@@ -96,6 +108,8 @@ export class PosRealtimeClient {
     private readonly onStaffBroadcast?: (
       frame: Extract<RealtimeServerFrame, { type: 'staff_broadcast' }>,
     ) => void,
+    /** Leader only: a replay or full sync finished at `cursor`; followers should catch up. */
+    private readonly onSynced?: (cursor: number) => void,
   ) {
     const stored = sessionStorage.getItem(this.cursorKey);
     const parsed = stored === null ? null : Number(stored);
@@ -109,6 +123,8 @@ export class PosRealtimeClient {
   start() {
     if (!this.intentionalClose) return;
     this.intentionalClose = false;
+    this.schemaMismatch = false;
+    this.listenForResume(true);
     this.connect(false);
   }
 
@@ -116,6 +132,7 @@ export class PosRealtimeClient {
     this.intentionalClose = true;
     this.expectedCloseGeneration = null;
     this.connectionGeneration += 1;
+    this.listenForResume(false);
     this.clearTimers();
     const socket = this.socket;
     this.socket = null;
@@ -123,6 +140,75 @@ export class PosRealtimeClient {
       socket.close(1000, 'Realtime client stopped');
     }
     this.onStatus(status);
+  }
+
+  private listeningForResume = false;
+
+  private listenForResume(listen: boolean) {
+    if (listen === this.listeningForResume) return;
+    this.listeningForResume = listen;
+    if (listen) {
+      window.addEventListener('online', this.handleResume);
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    } else {
+      window.removeEventListener('online', this.handleResume);
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+  }
+
+  private readonly handleVisibilityChange = () => {
+    if (document.visibilityState === 'hidden') {
+      this.hiddenAt = Date.now();
+      return;
+    }
+    const wasHidden = this.hiddenAt !== null;
+    this.hiddenAt = null;
+    if (wasHidden) this.handleResume();
+  };
+
+  /**
+   * Back online or back in the foreground: a suspended phone or a Wi-Fi switch can leave the
+   * socket half-open with no close event for minutes. Reconnect at once if there is no socket,
+   * otherwise ping it and drop it if it does not answer quickly.
+   */
+  private readonly handleResume = () => {
+    if (this.intentionalClose || this.schemaMismatch) return;
+    const socket = this.socket;
+    if (
+      !socket ||
+      socket.readyState === WebSocket.CLOSED ||
+      socket.readyState === WebSocket.CLOSING
+    ) {
+      this.reconnectAttempt = 0;
+      this.clearReconnectTimer();
+      this.connect(true);
+      return;
+    }
+    if (socket.readyState !== WebSocket.OPEN || this.probeTimer !== null) return;
+    const generation = this.connectionGeneration;
+    const probeStartedAt = Date.now();
+    socket.send('{"type":"ping"}');
+    this.probeTimer = window.setTimeout(() => {
+      this.probeTimer = null;
+      if (this.lastFrameAt <= probeStartedAt) {
+        this.dropConnection(socket, generation, 'Realtime resume probe timed out');
+      }
+    }, RESUME_PROBE_MS);
+  };
+
+  /** Abandons a connection that looks dead without waiting for the browser's close event. */
+  private dropConnection(socket: WebSocket, generation: number, reason: string) {
+    if (!this.isCurrentConnection(socket, generation) || this.intentionalClose) return;
+    logRealtime('warn', 'connection_dead', { reason });
+    this.socket = null;
+    this.clearConnectionTimers();
+    try {
+      socket.close(DEAD_CONNECTION_CLOSE_CODE, reason);
+    } catch {
+      // Already closing.
+    }
+    this.reconnectAttempt = 0;
+    this.scheduleReconnect();
   }
 
   private clearTimers() {
@@ -142,9 +228,11 @@ export class PosRealtimeClient {
     if (this.reauthTimer !== null) window.clearTimeout(this.reauthTimer);
     if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
     if (this.stableConnectionTimer !== null) window.clearTimeout(this.stableConnectionTimer);
+    if (this.probeTimer !== null) window.clearTimeout(this.probeTimer);
     this.reauthTimer = null;
     this.pingTimer = null;
     this.stableConnectionTimer = null;
+    this.probeTimer = null;
   }
 
   private clearReconnectTimer() {
@@ -185,6 +273,7 @@ export class PosRealtimeClient {
     socket.addEventListener('message', (message) => {
       if (!this.isCurrentConnection(socket, generation) || this.intentionalClose) return;
       if (typeof message.data !== 'string') return;
+      this.lastFrameAt = Date.now();
       let frame: RealtimeServerFrame | { type: 'pong' };
       try {
         frame = JSON.parse(message.data) as RealtimeServerFrame | { type: 'pong' };
@@ -193,6 +282,8 @@ export class PosRealtimeClient {
       }
       if (frame.type === 'ready') {
         if (frame.schemaVersion !== REALTIME_SCHEMA_VERSION) {
+          // This build is older than the server. Reconnecting cannot help; only a reload can.
+          this.schemaMismatch = true;
           socket.close(4406, 'Realtime schema mismatch');
           return;
         }
@@ -210,12 +301,17 @@ export class PosRealtimeClient {
         }, reconnectIn);
         this.pingTimer = window.setInterval(() => {
           if (
-            this.isCurrentConnection(socket, generation) &&
-            socket.readyState === WebSocket.OPEN
+            !this.isCurrentConnection(socket, generation) ||
+            socket.readyState !== WebSocket.OPEN
           ) {
-            socket.send('{"type":"ping"}');
+            return;
           }
-        }, 25_000);
+          if (Date.now() - this.lastFrameAt > SILENT_CONNECTION_MS) {
+            this.dropConnection(socket, generation, 'Realtime connection went silent');
+            return;
+          }
+          socket.send('{"type":"ping"}');
+        }, PING_INTERVAL_MS);
         void this.synchronize(frame.sync);
         return;
       }
@@ -277,6 +373,14 @@ export class PosRealtimeClient {
       this.socket = null;
       this.clearConnectionTimers();
       if (this.intentionalClose) return;
+      if (this.schemaMismatch) {
+        // Stay on polling (status is not CONNECTED) and ask the user to reload.
+        this.onStatus('RECONNECTING');
+        if (typeof window.dispatchEvent === 'function' && typeof CustomEvent !== 'undefined') {
+          window.dispatchEvent(new CustomEvent(REALTIME_UPDATE_REQUIRED_EVENT));
+        }
+        return;
+      }
       if (this.expectedCloseGeneration === generation) {
         this.expectedCloseGeneration = null;
         this.connect(true);
@@ -373,6 +477,14 @@ export class PosRealtimeClient {
         return processAt(index + 1);
       }
       if (this.cursor !== null && event.sequence > this.cursor + 1) {
+        if (this.intentionalClose) {
+          // Follower tab: it has no socket and cannot replay. Waiting for a sync that never
+          // comes would buffer every later event forever, so refetch and continue from here.
+          void this.fullSync(true);
+          this.routeEvent(event, true);
+          this.advanceCursor(event.sequence, event.eventId);
+          return processAt(index + 1);
+        }
         this.bufferedEvents.push(event);
         await this.synchronize();
         return;
@@ -400,7 +512,7 @@ export class PosRealtimeClient {
           reason: response.reason,
           cursor: response.cursor,
         });
-        await this.fullSync();
+        void this.fullSync();
         this.setCursor(response.cursor);
       } else {
         logRealtime('info', 'replay', {
@@ -411,6 +523,7 @@ export class PosRealtimeClient {
         await this.receiveReplay(response.events);
         this.setCursor(response.toSequence);
       }
+      if (this.cursor !== null) this.onSynced?.(this.cursor);
       this.onStatus('CONNECTED');
       if (this.stableConnectionTimer !== null) {
         window.clearTimeout(this.stableConnectionTimer);
@@ -634,11 +747,26 @@ export class PosRealtimeClient {
     }, 75);
   }
 
-  private fullSync() {
+  /**
+   * Follower tab: the leader finished a replay or full sync. Events in that gap were not
+   * broadcast, so refetch POS data and continue from the leader's cursor.
+   */
+  catchUpWithLeader(cursor: number) {
+    if (!this.intentionalClose) return;
+    if (this.cursor !== null && this.cursor >= cursor) return;
+    void this.fullSync(true);
+    this.setCursor(cursor);
+  }
+
+  /**
+   * Refetches every active POS query. Not awaited by callers: a slow refetch must not hold
+   * `syncing` and block live events. `force` also refetches data loaded in the last 10 s.
+   */
+  private fullSync(force = false) {
     return this.queryClient.invalidateQueries({
       predicate: (query) => {
         // Do not immediately invalidate fresh queries that were loaded within the last 10s on initial mount
-        if (Date.now() - query.state.dataUpdatedAt < 10_000) {
+        if (!force && Date.now() - query.state.dataUpdatedAt < 10_000) {
           return false;
         }
         const root = query.queryKey[0];

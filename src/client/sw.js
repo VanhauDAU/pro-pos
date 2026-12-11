@@ -6,7 +6,8 @@ import {
 } from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
 
-self.skipWaiting();
+// No skipWaiting on install: a new version waits until the user taps "Cập nhật" in
+// PwaUpdatePrompt (SKIP_WAITING below), so a deploy never swaps code under an open order.
 clientsClaim();
 cleanupOutdatedCaches();
 // eslint-disable-next-line no-underscore-dangle
@@ -40,19 +41,47 @@ registerRoute(
     (['script', 'style', 'image', 'audio'].includes(request.destination) ||
       url.pathname.endsWith('.mp3') ||
       url.pathname.startsWith('/sounds/')),
-  async ({ request }) => {
+  async ({ request, event }) => {
     const cache = await caches.open(RUNTIME_ASSET_CACHE);
     const cached = await cache.match(request);
     if (cached) return cached;
     const response = await fetch(request);
-    if (response.ok) await cache.put(request, response.clone());
+    if (isCacheableAsset(response)) {
+      await cache.put(request, response.clone());
+      event?.waitUntil?.(trimRuntimeAssetCache());
+    }
     return response;
   },
 );
 
-self.addEventListener('install', () => {
-  self.skipWaiting();
-});
+/**
+ * A missing hashed file is answered with the SPA's index.html (status 200); caching that under
+ * a script or image URL would serve HTML for it forever.
+ */
+function isCacheableAsset(response) {
+  if (!response.ok) return false;
+  const contentType = response.headers.get('content-type') ?? '';
+  return !contentType.includes('text/html');
+}
+
+/** Old hashed chunks pile up after every deploy; keep the newest entries only. */
+const RUNTIME_ASSET_CACHE_MAX_ENTRIES = 300;
+let trimming = null;
+
+function trimRuntimeAssetCache() {
+  trimming ??= (async () => {
+    try {
+      const cache = await caches.open(RUNTIME_ASSET_CACHE);
+      const keys = await cache.keys();
+      const excess = keys.length - RUNTIME_ASSET_CACHE_MAX_ENTRIES;
+      // cache.keys() lists entries in insertion order, oldest first.
+      if (excess > 0) await Promise.all(keys.slice(0, excess).map((key) => cache.delete(key)));
+    } finally {
+      trimming = null;
+    }
+  })();
+  return trimming;
+}
 
 self.addEventListener('message', (event) => {
   if (event.data?.type === 'SKIP_WAITING') self.skipWaiting();

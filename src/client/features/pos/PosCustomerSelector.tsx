@@ -23,7 +23,6 @@ import { useState } from 'react';
 import type { CustomerDetail, CustomerInput, CustomerSummary } from '@contracts/customer';
 import type { StorePrintSettings } from '@contracts/store';
 import { apiRequest, jsonRequest } from '@client/lib/api';
-import { smartPrintReceipt } from '@client/lib/pos-receipt-printer';
 
 const LOCATION_API = 'https://provinces.open-api.vn/api/v2';
 interface LocationItem {
@@ -183,6 +182,9 @@ export function PosCustomerSelector({
       ]);
       let printFailedMessage: string | null = null;
       if (printDebtReceipt) {
+        // Loaded on demand: a static import puts the printer module on the order screen's
+        // critical path, where it is only needed after a debt payment.
+        const { smartPrintReceipt } = await import('@client/lib/pos-receipt-printer');
         const printResult = await smartPrintReceipt(
           {
             data: {

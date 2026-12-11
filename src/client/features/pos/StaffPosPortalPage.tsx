@@ -133,6 +133,9 @@ import { PosCustomerSelector } from './PosCustomerSelector';
 import { MobileProductRow } from './MobileProductRow';
 import { MobileAddDishTab } from './MobileAddDishTab';
 import { closedOrderExit, useClosedOrderExit } from './useClosedOrderExit';
+import { runIdempotentAction } from './idempotent-action';
+import { quickCashAmounts } from './quick-cash';
+import { isCustomVariantName } from './variant-name';
 import { getPosCustomerAccess } from './pos-customer-access';
 import { posThemePrimaryColor } from '@contracts/pos-theme';
 import { PosAppSplash } from './PosAppSplash';
@@ -279,6 +282,15 @@ const StaffPrinterSettingsPage = lazy(async () => {
   const module = await import('./StaffPrinterSettingsPage');
   return { default: module.StaffPrinterSettingsPage };
 });
+
+/**
+ * A job handed to the Print Agent is only queued; "Đã in" would be a guess. The agent's
+ * PRINT_JOB_COMPLETED / FAILED events report the real outcome as toasts.
+ */
+function receiptPrintStatus(result: { success: boolean; isRemote?: boolean }) {
+  if (!result.success) return 'FAILED' as const;
+  return result.isRemote ? ('SENT' as const) : ('PRINTED' as const);
+}
 
 async function printReceipt(
   options: PosReceiptPrintOptions,
@@ -985,18 +997,6 @@ function getProductInitials(name: string): string {
   return name.trim().slice(0, 2).toUpperCase();
 }
 
-export function isCustomVariantName(name: string | null | undefined): boolean {
-  if (!name) return false;
-  const normalized = name.trim().toLowerCase();
-  return (
-    normalized !== '' &&
-    normalized !== 'mặc định' &&
-    normalized !== 'giá mặc định' &&
-    normalized !== 'default' &&
-    normalized !== 'giá thường'
-  );
-}
-
 function formatItemQuantity(
   productType: 'QUANTITY' | 'WEIGHT',
   quantityMilli: number,
@@ -1077,6 +1077,62 @@ function formatDurationVietnamese(seconds: number | null | undefined) {
   return parts.join(' ');
 }
 
+/** Current time, refreshed every second only while `active`. */
+function useTickingNow(active: boolean, offsetMs = 0): number {
+  const [now, setNow] = useState(() => Date.now() + offsetMs);
+  useEffect(() => {
+    if (!active) return undefined;
+    setNow(Date.now() + offsetMs);
+    const timer = window.setInterval(() => setNow(Date.now() + offsetMs), 1000);
+    return () => window.clearInterval(timer);
+  }, [active, offsetMs]);
+  return now;
+}
+
+type LiveElapsedTextProps = {
+  /** Seconds the server counted when the quote was fetched. */
+  baseSeconds: number;
+  /** Local time the quote was fetched, or null when the clock is not running. */
+  runningSinceMs: number | null;
+  format: (seconds: number) => string;
+};
+
+/**
+ * Ticking time label. It owns the 1 s interval so only this text re-renders each second,
+ * not the whole order editor.
+ */
+const LiveElapsedText = memo(function LiveElapsedText({
+  baseSeconds,
+  runningSinceMs,
+  format,
+}: LiveElapsedTextProps) {
+  const now = useTickingNow(runningSinceMs !== null);
+  const extra =
+    runningSinceMs === null ? 0 : Math.max(0, Math.floor((now - runningSinceMs) / 1000));
+  return <>{format(baseSeconds + extra)}</>;
+});
+
+type DraftElapsedTextProps = {
+  startMs: number | null;
+  endMs: number | null;
+  serverTimeOffsetMs: number;
+  live: Omit<LiveElapsedTextProps, 'format'>;
+};
+
+/** Billable time of an edited range; an open range counts up to the server's "now". */
+const DraftElapsedText = memo(function DraftElapsedText({
+  startMs,
+  endMs,
+  serverTimeOffsetMs,
+  live,
+}: DraftElapsedTextProps) {
+  const now = useTickingNow(startMs !== null && endMs === null, serverTimeOffsetMs);
+  if (startMs === null) return <LiveElapsedText {...live} format={formatElapsed} />;
+  const effectiveEndMs = endMs ?? now;
+  const seconds = effectiveEndMs <= startMs ? 0 : Math.floor((effectiveEndMs - startMs) / 1000);
+  return <>{formatElapsed(seconds)}</>;
+});
+
 function formatClock(timestamp: number) {
   return new Intl.DateTimeFormat('vi-VN', {
     hour: '2-digit',
@@ -1103,6 +1159,23 @@ function mutationHeaders(csrfToken: string) {
   return { 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID() };
 }
 
+/** Product images fetched eagerly at high priority: roughly the first screen of the picker. */
+const PRIORITY_PRODUCT_IMAGES = 8;
+
+/** POST through `runIdempotentAction`, so a re-tap after a lost response is not applied twice. */
+function idempotentJsonRequest<T>(
+  scope: string,
+  csrfToken: string,
+  path: string,
+  body: unknown,
+): Promise<T> {
+  return runIdempotentAction(scope, `${path}\n${JSON.stringify(body)}`, (key) =>
+    jsonRequest<T>(path, body, {
+      headers: { 'X-CSRF-Token': csrfToken, 'Idempotency-Key': key },
+    }),
+  );
+}
+
 /**
  * Returns a function with a stable identity that always calls the latest `fn`.
  * Lets memoized children (product rows/cards) skip re-rendering when the parent
@@ -1116,12 +1189,24 @@ function useStableCallback<A extends unknown[], R>(fn: (...args: A) => R): (...a
   return useCallback((...args: A) => fnRef.current(...args), []);
 }
 
+/**
+ * Debounces by content, not identity: a value that is a new object with the same JSON is
+ * ignored. Without this, an input rebuilt on every render restarts the timer, the timer's
+ * setState renders again, and the editor re-renders every `delayMs` forever.
+ */
 function useDebouncedValue<T>(value: T, delayMs: number): T {
   const [debounced, setDebounced] = useState(value);
+  const key = JSON.stringify(value);
+  const debouncedKeyRef = useRef(key);
   useEffect(() => {
-    const timer = window.setTimeout(() => setDebounced(value), delayMs);
+    if (key === debouncedKeyRef.current) return;
+    const timer = window.setTimeout(() => {
+      debouncedKeyRef.current = key;
+      setDebounced(value);
+    }, delayMs);
     return () => window.clearTimeout(timer);
-  }, [delayMs, value]);
+    // `value` is read through `key`: same key means same content.
+  }, [delayMs, key]);
   return debounced;
 }
 
@@ -4680,7 +4765,7 @@ function OrderEditor({
   const [resuming, setResuming] = useState(false);
   const [autoResumeRetryToken, setAutoResumeRetryToken] = useState(0);
   const [stoppingTime, setStoppingTime] = useState(false);
-  const [clockNow, setClockNow] = useState(() => Date.now());
+  const [clockNow] = useState(() => Date.now());
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 900 : false,
   );
@@ -4729,7 +4814,10 @@ function OrderEditor({
   const mobilePullDistanceRef = useRef(0);
   const mobilePullRefreshingRef = useRef(false);
   const mobilePullRefreshActionRef = useRef<() => Promise<void>>(async () => undefined);
-  const [mobilePullDistance, setMobilePullDistance] = useState(0);
+  const mobilePullIndicatorRef = useRef<HTMLDivElement | null>(null);
+  // Only the phase is React state; the height follows the finger through the ref, so a pull
+  // does not re-render the whole editor on every touchmove.
+  const [mobilePullPhase, setMobilePullPhase] = useState<'IDLE' | 'PULLING' | 'ARMED'>('IDLE');
   const [mobilePullRefreshing, setMobilePullRefreshing] = useState(false);
   const autoResumePaymentInFlightRef = useRef(false);
   const restoredDraftOrderRef = useRef<string | null>(null);
@@ -5283,13 +5371,6 @@ function OrderEditor({
   const hasConfiguredHourlyPrice = Boolean(currentOrderTable?.defaultPriceVnd);
 
   useEffect(() => {
-    const hasRunningTime = quote.data?.time?.status === 'RUNNING';
-    if (!hasRunningTime) return undefined;
-    const timer = window.setInterval(() => setClockNow(Date.now() + serverTimeOffsetMs), 1000);
-    return () => window.clearInterval(timer);
-  }, [quote.data?.time?.status, serverTimeOffsetMs]);
-
-  useEffect(() => {
     if (!isNew && quote.data && searchParams.get('checkout') === '1' && !isDesktopPayment) {
       navigateToPayment(quote.data.order.id, true);
     }
@@ -5465,6 +5546,15 @@ function OrderEditor({
     }
     return groups;
   }, [visibleCatalog]);
+  /** Position of each group's first product in the whole list, for image priority. */
+  const visibleCatalogGroupOffsets = useMemo(() => {
+    let offset = 0;
+    return visibleCatalogGroups.map((group) => {
+      const start = offset;
+      offset += group.products.length;
+      return start;
+    });
+  }, [visibleCatalogGroups]);
   const isPaymentPending = !isNew && quote.data?.order.status === 'PAYMENT_PENDING';
   const desktopCheckoutOpen =
     !isNew && Boolean(orderId) && isDesktopPayment && searchParams.get('checkout') === '1';
@@ -5667,13 +5757,22 @@ function OrderEditor({
     [orderId, queryClient],
   );
 
+  const applyMobilePullDistance = useCallback((distance: number) => {
+    mobilePullDistanceRef.current = distance;
+    if (mobilePullIndicatorRef.current) {
+      mobilePullIndicatorRef.current.style.height = `${distance}px`;
+    }
+    setMobilePullPhase(
+      distance <= 0 ? 'IDLE' : distance >= MOBILE_PULL_REFRESH_THRESHOLD_PX ? 'ARMED' : 'PULLING',
+    );
+  }, []);
+
   const performMobilePullRefresh = useCallback(async () => {
     if (isNew || !orderId || mobilePullRefreshingRef.current) return;
 
     mobilePullRefreshingRef.current = true;
-    mobilePullDistanceRef.current = MOBILE_PULL_REFRESH_LOADING_PX;
+    applyMobilePullDistance(MOBILE_PULL_REFRESH_LOADING_PX);
     setMobilePullRefreshing(true);
-    setMobilePullDistance(MOBILE_PULL_REFRESH_LOADING_PX);
 
     try {
       await refreshOrder(true);
@@ -5682,11 +5781,10 @@ function OrderEditor({
       messageApi.error(`Không thể làm mới đơn hàng. ${errorText(error)}`);
     } finally {
       mobilePullRefreshingRef.current = false;
-      mobilePullDistanceRef.current = 0;
+      applyMobilePullDistance(0);
       setMobilePullRefreshing(false);
-      setMobilePullDistance(0);
     }
-  }, [isNew, messageApi, orderId, refreshOrder]);
+  }, [applyMobilePullDistance, isNew, messageApi, orderId, refreshOrder]);
 
   useEffect(() => {
     mobilePullRefreshActionRef.current = performMobilePullRefresh;
@@ -5702,10 +5800,7 @@ function OrderEditor({
     const previousOverscrollBehavior = document.documentElement.style.overscrollBehaviorY;
     document.documentElement.style.overscrollBehaviorY = 'none';
 
-    const setPullDistance = (distance: number) => {
-      mobilePullDistanceRef.current = distance;
-      setMobilePullDistance(distance);
-    };
+    const setPullDistance = applyMobilePullDistance;
     const resetGesture = () => {
       touchStartX = null;
       touchStartY = null;
@@ -5774,7 +5869,7 @@ function OrderEditor({
       view.removeEventListener('touchcancel', cancelGesture);
       document.documentElement.style.overscrollBehaviorY = previousOverscrollBehavior;
     };
-  }, [isMobile, isNew, mobileView, orderId, quoteReady]);
+  }, [applyMobilePullDistance, isMobile, isNew, mobileView, orderId, quoteReady]);
 
   const applyClosureSnapshot = (snapshot: OrderClosureSnapshot) => {
     const changedTables = new Map(snapshot.tableSummaries.map((table) => [table.id, table]));
@@ -6123,7 +6218,9 @@ function OrderEditor({
         await saveWithTableV1(table, checkoutAfterSave);
         return;
       }
-      const snapshot = await jsonRequest<OrderMutationSnapshot>(
+      const snapshot = await idempotentJsonRequest<OrderMutationSnapshot>(
+        `open:${table.id}`,
+        csrf,
         '/api/v1/pos/orders/open',
         {
           orderType: 'DINE_IN',
@@ -6139,7 +6236,6 @@ function OrderEditor({
           },
           ...(manualPromotionIds === null ? {} : { promotionIds: manualPromotionIds }),
         },
-        { headers: mutationHeaders(csrf) },
       );
       completeCreatedOrder(snapshot, checkoutAfterSave);
     } catch (error) {
@@ -6179,7 +6275,9 @@ function OrderEditor({
   };
 
   const createTakeawayOrderFromDraft = async () => {
-    return jsonRequest<OrderMutationSnapshot>(
+    return idempotentJsonRequest<OrderMutationSnapshot>(
+      'open:takeaway',
+      csrf,
       '/api/v1/pos/orders/open',
       {
         orderType: 'TAKEAWAY',
@@ -6193,7 +6291,6 @@ function OrderEditor({
         },
         ...(manualPromotionIds === null ? {} : { promotionIds: manualPromotionIds }),
       },
-      { headers: mutationHeaders(csrf) },
     );
   };
 
@@ -6238,7 +6335,9 @@ function OrderEditor({
         }
         return;
       }
-      const snapshot = await jsonRequest<OrderMutationSnapshot>(
+      const snapshot = await idempotentJsonRequest<OrderMutationSnapshot>(
+        `save:${quote.data.order.id}`,
+        csrf,
         `/api/v1/pos/orders/${quote.data.order.id}/save`,
         {
           expectedOrderVersion: quote.data.order.version,
@@ -6249,7 +6348,6 @@ function OrderEditor({
             : {}),
           ...(manualPromotionIds === null ? {} : { promotionIds: manualPromotionIds }),
         },
-        { headers: mutationHeaders(csrf) },
       );
       applyOrderMutationSnapshot(snapshot);
       clearOrderDraft();
@@ -6820,32 +6918,36 @@ function OrderEditor({
     }
   };
 
-  const draftDisplayItems = draftLines.map((line) => {
-    const quantityMilli = line.quantityMilli;
-    const unitPriceVnd = line.variant.salePriceVnd ?? 0;
-    const gross = calculateLineTotal(unitPriceVnd, quantityMilli);
-    const discount = calculateDiscountAmount(gross, line.discountType, line.discountInputValue);
-    const net = gross - discount;
-    return {
-      id: line.id,
-      productId: line.product.productId,
-      variantId: line.variant.id,
-      productType: line.product.productType,
-      productName: line.product.productName,
-      variantName: line.variant.name,
-      unitName: line.product.unitName,
-      unitPriceVnd,
-      quantityMilli,
-      grossLineTotalVnd: gross,
-      discountAmountVnd: discount,
-      discountType: line.discountType,
-      discountInputValue: line.discountInputValue,
-      discountReason: line.discountReason,
-      netLineTotalVnd: net,
-      note: line.note,
-      promotionGift: undefined,
-    };
-  });
+  const draftDisplayItems = useMemo(
+    () =>
+      draftLines.map((line) => {
+        const quantityMilli = line.quantityMilli;
+        const unitPriceVnd = line.variant.salePriceVnd ?? 0;
+        const gross = calculateLineTotal(unitPriceVnd, quantityMilli);
+        const discount = calculateDiscountAmount(gross, line.discountType, line.discountInputValue);
+        const net = gross - discount;
+        return {
+          id: line.id,
+          productId: line.product.productId,
+          variantId: line.variant.id,
+          productType: line.product.productType,
+          productName: line.product.productName,
+          variantName: line.variant.name,
+          unitName: line.product.unitName,
+          unitPriceVnd,
+          quantityMilli,
+          grossLineTotalVnd: gross,
+          discountAmountVnd: discount,
+          discountType: line.discountType,
+          discountInputValue: line.discountInputValue,
+          discountReason: line.discountReason,
+          netLineTotalVnd: net,
+          note: line.note,
+          promotionGift: undefined,
+        };
+      }),
+    [draftLines],
+  );
   const projectedSavedItems = useMemo(
     () =>
       (quote.data?.items ?? [])
@@ -7238,25 +7340,38 @@ function OrderEditor({
 
   const displayedTotal = Math.max(0, combinedSubtotal - totalDiscount);
   const isNewOrderTotalPending = isNew && regularProductCount === 0 && totalTimeGross === 0;
-  const liveElapsedSeconds = quote.data?.time
-    ? quote.data.time.elapsedSeconds +
-      (quote.data.time.status === 'RUNNING' && !quote.data.time.endedAtMs
-        ? Math.max(0, Math.floor((clockNow - quote.dataUpdatedAt) / 1000))
-        : 0)
-    : 0;
-
-  const draftElapsedSeconds = useMemo(() => {
-    if (!timeRangeDraft.startedAt || !timeRangeDraft.startedAt.isValid()) {
-      return liveElapsedSeconds;
-    }
-    const startMs = timeRangeDraft.startedAt.valueOf();
-    const endMs =
-      timeRangeDraft.endedAt && timeRangeDraft.endedAt.isValid()
-        ? timeRangeDraft.endedAt.valueOf()
-        : clockNow;
-    if (endMs <= startMs) return 0;
-    return Math.max(0, Math.floor((endMs - startMs) / 1000));
-  }, [timeRangeDraft.startedAt, timeRangeDraft.endedAt, clockNow, liveElapsedSeconds]);
+  // Both sides of the running delta are local clock readings, so no server offset here.
+  const liveElapsed = useMemo(
+    () => ({
+      baseSeconds: quote.data?.time?.elapsedSeconds ?? 0,
+      runningSinceMs:
+        quote.data?.time?.status === 'RUNNING' && !quote.data.time.endedAtMs
+          ? quote.dataUpdatedAt
+          : null,
+    }),
+    [
+      quote.data?.time?.elapsedSeconds,
+      quote.data?.time?.status,
+      quote.data?.time?.endedAtMs,
+      quote.dataUpdatedAt,
+    ],
+  );
+  const draftRangeStartMs =
+    timeRangeDraft.startedAt && timeRangeDraft.startedAt.isValid()
+      ? timeRangeDraft.startedAt.valueOf()
+      : null;
+  const draftRangeEndMs =
+    timeRangeDraft.endedAt && timeRangeDraft.endedAt.isValid()
+      ? timeRangeDraft.endedAt.valueOf()
+      : null;
+  const draftElapsedText = (
+    <DraftElapsedText
+      startMs={draftRangeStartMs}
+      endMs={draftRangeEndMs}
+      serverTimeOffsetMs={serverTimeOffsetMs}
+      live={liveElapsed}
+    />
+  );
 
   const applyPromotion = async (promotionIds: string[]) => {
     setManualPromotionIds(promotionIds);
@@ -7648,7 +7763,7 @@ function OrderEditor({
                       <MobilePickerProductItem
                         key={product.productId}
                         product={product}
-                        isPriority={index < 12}
+                        isPriority={index < PRIORITY_PRODUCT_IMAGES}
                         effectiveCount={effectiveCount}
                         committedCount={
                           pickerQuantityIndex.committedCountByProduct.get(product.productId) ?? 0
@@ -7719,16 +7834,19 @@ function OrderEditor({
           <div className="staff-order-mobile-view" ref={mobileOrderViewRef}>
             {!isNew ? (
               <div
-                className={`staff-order-mobile-pull-refresh${mobilePullDistance > 0 ? ' is-visible' : ''}${mobilePullRefreshing ? ' is-refreshing' : ''}`}
-                style={{ height: mobilePullDistance }}
+                ref={(element) => {
+                  mobilePullIndicatorRef.current = element;
+                  if (element) element.style.height = `${mobilePullDistanceRef.current}px`;
+                }}
+                className={`staff-order-mobile-pull-refresh${mobilePullPhase !== 'IDLE' ? ' is-visible' : ''}${mobilePullRefreshing ? ' is-refreshing' : ''}`}
                 role="status"
                 aria-live="polite"
-                aria-hidden={mobilePullDistance === 0}
+                aria-hidden={mobilePullPhase === 'IDLE'}
               >
                 <div className="staff-order-mobile-pull-refresh__content">
                   {mobilePullRefreshing ? (
                     <SyncOutlined spin />
-                  ) : mobilePullDistance >= MOBILE_PULL_REFRESH_THRESHOLD_PX ? (
+                  ) : mobilePullPhase === 'ARMED' ? (
                     <UpOutlined />
                   ) : (
                     <DownOutlined />
@@ -7736,7 +7854,7 @@ function OrderEditor({
                   <span>
                     {mobilePullRefreshing
                       ? 'Đang làm mới đơn hàng...'
-                      : mobilePullDistance >= MOBILE_PULL_REFRESH_THRESHOLD_PX
+                      : mobilePullPhase === 'ARMED'
                         ? 'Thả ra để làm mới'
                         : 'Kéo xuống để làm mới'}
                   </span>
@@ -8008,7 +8126,8 @@ function OrderEditor({
                                 : 'Hiện tại'}
                           </div>
                           <div>
-                            Tổng thời gian tạm tính: {formatDurationVietnamese(liveElapsedSeconds)}
+                            Tổng thời gian tạm tính:{' '}
+                            <LiveElapsedText {...liveElapsed} format={formatDurationVietnamese} />
                           </div>
                           {quote.data.time.tableSegments &&
                             quote.data.time.tableSegments.length > 1 && (
@@ -8635,7 +8754,7 @@ function OrderEditor({
                 </Empty>
               ) : selectedCategory === 'ALL' ? (
                 <div className="staff-product-picker__grouped-list">
-                  {visibleCatalogGroups.map((group) => (
+                  {visibleCatalogGroups.map((group, groupIndex) => (
                     <section
                       key={group.categoryId ?? '__UNCATEGORIZED__'}
                       className="staff-product-category-section"
@@ -8653,7 +8772,12 @@ function OrderEditor({
                           <PosProductCard
                             key={product.productId}
                             product={product}
-                            isPriority={index < 12}
+                            // Only the first screenful overall; a per-group index made every
+                            // category's first 12 images compete with the order data.
+                            isPriority={
+                              (visibleCatalogGroupOffsets[groupIndex] ?? 0) + index <
+                              PRIORITY_PRODUCT_IMAGES
+                            }
                             onSelect={stableChooseProduct}
                           />
                         ))}
@@ -8667,7 +8791,7 @@ function OrderEditor({
                     <PosProductCard
                       key={product.productId}
                       product={product}
-                      isPriority={index < 12}
+                      isPriority={index < PRIORITY_PRODUCT_IMAGES}
                       onSelect={stableChooseProduct}
                     />
                   ))}
@@ -8858,7 +8982,9 @@ function OrderEditor({
                               <div className="staff-time-line__summary">
                                 <span>
                                   Tổng thời gian:{' '}
-                                  <strong>{formatElapsed(liveElapsedSeconds)}</strong>
+                                  <strong>
+                                    <LiveElapsedText {...liveElapsed} format={formatElapsed} />
+                                  </strong>
                                 </span>
                               </div>
                             </button>
@@ -8907,7 +9033,10 @@ function OrderEditor({
                                         quote.data.time.pausedAtMs
                                       ? formatClock(quote.data.time.pausedAtMs)
                                       : 'Hiện tại'}{' '}
-                                  · Tổng: <strong>{formatElapsed(liveElapsedSeconds)}</strong>
+                                  · Tổng:{' '}
+                                  <strong>
+                                    <LiveElapsedText {...liveElapsed} format={formatElapsed} />
+                                  </strong>
                                 </span>
                               </div>
                             </button>
@@ -10010,7 +10139,7 @@ function OrderEditor({
               </div>
               <div className="staff-time-detail-row staff-time-detail-row--highlight">
                 <span>Tổng thời gian tính tiền</span>
-                <b>{formatElapsed(draftElapsedSeconds)}</b>
+                <b>{draftElapsedText}</b>
               </div>
             </section>
 
@@ -10180,7 +10309,7 @@ function OrderEditor({
               </div>
               <div className="staff-time-detail-row staff-time-detail-row--highlight">
                 <span>Tổng thời gian tính tiền (Dự kiến)</span>
-                <b>{formatElapsed(draftElapsedSeconds)}</b>
+                <b>{draftElapsedText}</b>
               </div>
             </section>
           </div>
@@ -11194,14 +11323,6 @@ const PAYMENT_METHODS: PaymentMethodItem[] = [
   },
 ];
 
-function quickCashAmounts(totalVnd: number) {
-  const amounts = new Set<number>([totalVnd]);
-  for (const denomination of [1_000, 5_000, 10_000, 50_000, 100_000, 200_000]) {
-    amounts.add((Math.floor(totalVnd / denomination) + 1) * denomination);
-  }
-  return [...amounts].filter((amount) => amount >= totalVnd).slice(0, 6);
-}
-
 function formatBankAccountOption(account: BankAccountDto): string {
   const bankTitle = account.bankName || account.bankCode || 'Ngân hàng';
   const holder = account.accountName ? ` · ${account.accountName}` : '';
@@ -11250,6 +11371,7 @@ function PaymentPage({
   const [returningToOrder, setReturningToOrder] = useState(false);
   const returningToOrderRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
+  const [ownCheckoutCompleted, setOwnCheckoutCompleted] = useState(false);
   const [paymentSuccessData, setPaymentSuccessData] = useState<{
     orderId: string;
     invoiceId: string;
@@ -11258,7 +11380,7 @@ function PaymentPage({
     tableName: string;
     totalVnd: number;
     method: 'CASH' | 'BANK_TRANSFER';
-    printStatus: 'PRINTING' | 'PRINTED' | 'FAILED' | 'SKIPPED';
+    printStatus: 'PRINTING' | 'SENT' | 'PRINTED' | 'FAILED' | 'SKIPPED';
     printError: string | null;
     receiptOptions: PosReceiptPrintOptions;
     shownAt: number;
@@ -11316,6 +11438,16 @@ function PaymentPage({
   useEffect(() => {
     if (quoteReady) finishPosInteraction('payment-verified', 'TAP_TO_VERIFIED', 'PAYMENT');
   }, [quoteReady]);
+
+  // Another device paid or cancelled this order while it was open here (on desktop the order
+  // editor hosting this drawer already does this). Our own checkout is excluded: its success
+  // screen and receipt print own the exit.
+  const ownCheckoutActive = submitting || ownCheckoutCompleted || paymentSuccessData !== null;
+  useClosedOrderExit({
+    orderId: presentation === 'page' && !ownCheckoutActive ? orderId : undefined,
+    order: quote.data?.order,
+    onExit: () => clearPaymentPageActive(orderId),
+  });
 
   const printSettings = useQuery({
     queryKey: ['pos-print-settings'],
@@ -11392,7 +11524,7 @@ function PaymentPage({
           current
             ? {
                 ...current,
-                printStatus: printResult.success ? 'PRINTED' : 'FAILED',
+                printStatus: receiptPrintStatus(printResult),
                 printError: printResult.success
                   ? null
                   : (printResult.message ?? 'Không thể in hóa đơn.'),
@@ -11741,11 +11873,13 @@ function PaymentPage({
     setSubmitting(true);
     let paymentCompleted = false;
     try {
-      const result = await jsonRequest<{
+      const result = await idempotentJsonRequest<{
         invoiceId: string;
         displayCode?: string;
         tableSummaries?: PosTable[];
       }>(
+        `checkout:${quote.data.order.id}`,
+        csrf,
         `/api/v1/pos/orders/${quote.data.order.id}/checkout`,
         {
           expectedOrderVersion: quote.data.order.version,
@@ -11777,12 +11911,12 @@ function PaymentPage({
                 : undefined,
           debtAmountVnd: isMultiMethod ? debtAmount : isDebtMethod ? totalVnd - cashApplied : 0,
         },
-        { headers: mutationHeaders(csrf) },
       );
       const changedTables = new Map(
         (result.tableSummaries ?? []).map((table) => [table.id, table]),
       );
       paymentCompleted = true;
+      setOwnCheckoutCompleted(true);
       const paymentPrintIdentity = printIdentityAfterCheckout(result, andPrint);
       if (changedTables.size > 0) {
         queryClient.setQueryData<PosTable[]>(['pos-tables'], (cached) => {
@@ -11854,7 +11988,7 @@ function PaymentPage({
               current?.orderId === completedOrderId
                 ? {
                     ...current,
-                    printStatus: printResult.success ? 'PRINTED' : 'FAILED',
+                    printStatus: receiptPrintStatus(printResult),
                     printError: printResult.success
                       ? null
                       : (printResult.message ?? 'Không thể in hóa đơn.'),
@@ -12706,16 +12840,18 @@ function PaymentPage({
               <div className="pos-payment-celebration__row">
                 <span>Hóa đơn</span>
                 <span
-                  className={`pos-payment-celebration__print-badge is-${paymentSuccessData.printStatus.toLowerCase()}`}
+                  className={`pos-payment-celebration__print-badge is-${paymentSuccessData.printStatus === 'SENT' ? 'printed' : paymentSuccessData.printStatus.toLowerCase()}`}
                   title={paymentSuccessData.printError ?? undefined}
                 >
                   {paymentSuccessData.printStatus === 'PRINTING'
                     ? 'Đang in tự động...'
-                    : paymentSuccessData.printStatus === 'PRINTED'
-                      ? 'Đã in'
-                      : paymentSuccessData.printStatus === 'FAILED'
-                        ? 'Chưa in được'
-                        : 'Chưa in'}
+                    : paymentSuccessData.printStatus === 'SENT'
+                      ? 'Đã gửi lệnh in'
+                      : paymentSuccessData.printStatus === 'PRINTED'
+                        ? 'Đã in'
+                        : paymentSuccessData.printStatus === 'FAILED'
+                          ? 'Chưa in được'
+                          : 'Chưa in'}
                 </span>
               </div>
             </div>
@@ -12776,6 +12912,11 @@ function StaffPosPortalReady({ bootstrap }: { bootstrap: AppBootstrapResponse })
   const auth = { data: bootstrap.auth };
   const posContext = { data: bootstrap.pos?.context };
   const posTheme = usePosTheme(posContext.data);
+  // Stable object: a new one each render makes antd rebuild its config context.
+  const antdTheme = useMemo(
+    () => ({ token: { colorPrimary: posThemePrimaryColor(posTheme, BRAND), borderRadius: 8 } }),
+    [posTheme],
+  );
   useEffect(() => {
     setPosPerformanceCsrfToken(auth.data?.csrfToken);
     return () => setPosPerformanceCsrfToken(null);
@@ -12936,9 +13077,7 @@ function StaffPosPortalReady({ bootstrap }: { bootstrap: AppBootstrapResponse })
   const paymentOrderId = isPayment ? location.pathname.split('/')[3] : undefined;
 
   return (
-    <ConfigProvider
-      theme={{ token: { colorPrimary: posThemePrimaryColor(posTheme, BRAND), borderRadius: 8 } }}
-    >
+    <ConfigProvider theme={antdTheme}>
       <RealtimeProvider>
         <PosNotificationsProvider>
           <div

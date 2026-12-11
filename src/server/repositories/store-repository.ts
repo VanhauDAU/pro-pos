@@ -1,3 +1,4 @@
+import type { PosTheme } from '@contracts/pos-theme';
 import type { BankAccountInput } from '@contracts/store';
 
 export interface PrintConfigChange {
@@ -78,7 +79,7 @@ export class StoreRepository {
         address: string | null;
         currency: string;
         businessDayCutoffMinutes: number;
-        posTheme: 'default' | 'christmas';
+        posTheme: PosTheme;
         posThemeExpiresAt: number | null;
         employeeRememberSessionHours: number;
         bankName: string | null;
@@ -278,7 +279,7 @@ export class StoreRepository {
 
   async updateSettings(input: {
     storeId: string;
-    posTheme?: 'default' | 'christmas';
+    posTheme?: PosTheme;
     posThemeExpiresAt?: number | null;
     name: string;
     phone: string | null;

@@ -1,3 +1,4 @@
+import type { PosTheme } from '@contracts/pos-theme';
 export interface TablePricingRow {
   table_id: string;
   table_name: string;
@@ -1178,7 +1179,7 @@ export class PosRepository {
         employeeName: string;
         storePhone: string | null;
         storeAddress: string | null;
-        posTheme: 'default' | 'christmas';
+        posTheme: PosTheme;
         posThemeExpiresAt: number | null;
         bankName: string | null;
         bankAccountNumber: string | null;

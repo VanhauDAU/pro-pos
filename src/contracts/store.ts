@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { posThemeSchema } from './pos-theme';
 
 /** Vietnamese mobile (10 digits) and landline (10–11 digits) numbers. */
 export const VIETNAM_PHONE_REGEX = /^(?:02\d{8,9}|0[35789]\d{8})$/;
@@ -37,7 +38,7 @@ export interface StoreLocationConfig {
 }
 
 export const updateStoreSettingsSchema = z.object({
-  posTheme: z.enum(['default', 'christmas']).optional(),
+  posTheme: posThemeSchema.optional(),
   name: z.string().trim().min(1).max(160),
   phone: z
     .string()

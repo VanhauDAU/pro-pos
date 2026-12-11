@@ -12,7 +12,7 @@ import type { OrderCallBatchDto, OrderCallBatchPageDto } from '@contracts/pos';
 import type { OrderClosureSnapshot } from '@contracts/pos';
 import type { PosOverviewDelta, PosOverviewOrder } from '@contracts/pos';
 import type { PosPromotionOption } from '@contracts/promotion';
-import { isChristmasSeason } from '@contracts/pos-theme';
+import { resolvePosTheme } from '@contracts/pos-theme';
 import type { BankAccountDto } from '@contracts/store';
 import { calculateTimePrice } from '@domain/pricing/engine';
 import { AppError } from '@server/lib/app-error';
@@ -2243,12 +2243,7 @@ export class PosService {
     } = context;
     return {
       ...staffContext,
-      posTheme:
-        staffContext.posTheme === 'christmas' &&
-        (staffContext.posThemeExpiresAt ?? 0) > Date.now() &&
-        isChristmasSeason(Date.now())
-          ? ('christmas' as const)
-          : ('default' as const),
+      posTheme: resolvePosTheme(staffContext.posTheme, staffContext.posThemeExpiresAt, Date.now()),
       permissions: [...permissionKeys],
       capabilities: {
         posRealtime: posRealtimeEnabled === 1,

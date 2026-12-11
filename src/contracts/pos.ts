@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { PosTheme } from './pos-theme';
 
 export const openTableSchema = z.object({
   tableId: z.uuid(),
@@ -194,7 +195,7 @@ export interface PosOverviewSnapshot {
 }
 
 export interface PosStaffContext {
-  posTheme: 'default' | 'christmas';
+  posTheme: PosTheme;
   posThemeExpiresAt: number | null;
   storeId: string;
   storeName: string;

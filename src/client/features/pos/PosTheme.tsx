@@ -8,9 +8,6 @@ import { claimPosSkin, rememberPosTheme } from './pos-skin';
 // Festive decorations, skin stylesheets and tap sound load on demand, off the critical path.
 const loadFestiveLayer = () => import('./PosFestiveLayer');
 const FestiveLayer = lazy(loadFestiveLayer);
-const FestiveTapToggle = lazy(() =>
-  loadFestiveLayer().then((module) => ({ default: module.FestiveTapToggle })),
-);
 
 export function usePosTheme(context: PosStaffContext | undefined): PosTheme {
   const currentContext =
@@ -18,6 +15,7 @@ export function usePosTheme(context: PosStaffContext | undefined): PosTheme {
       queryKey: ['pos-context'],
       queryFn: () => apiRequest<PosStaffContext>('/api/v1/pos/context'),
       initialData: context,
+      // Theme changes arrive over realtime; polling only covers a dropped connection.
       refetchInterval: 60_000,
     }).data ?? context;
   const [, setTick] = useState(0);
@@ -25,20 +23,14 @@ export function usePosTheme(context: PosStaffContext | undefined): PosTheme {
   const expiresAt = currentContext?.posThemeExpiresAt;
   useEffect(() => {
     if (!isFestiveTheme(theme) || !expiresAt) return;
-    // Re-check every minute (season start) and exactly at expiry (season end).
-    const interval = window.setInterval(() => setTick((tick) => tick + 1), 60_000);
+    // Switch back to the normal look exactly when the season ends.
     const remaining = expiresAt - Date.now();
-    const timer =
-      remaining > 0
-        ? window.setTimeout(
-            () => setTick((tick) => tick + 1),
-            Math.min(remaining + 20, 2_147_483_647),
-          )
-        : 0;
-    return () => {
-      window.clearInterval(interval);
-      window.clearTimeout(timer);
-    };
+    if (remaining <= 0) return;
+    const timer = window.setTimeout(
+      () => setTick((tick) => tick + 1),
+      Math.min(remaining + 20, 2_147_483_647),
+    );
+    return () => window.clearTimeout(timer);
   }, [theme, expiresAt]);
   return resolvePosTheme(theme, expiresAt, Date.now());
 }
@@ -65,16 +57,6 @@ export function PosThemeOverlay({ theme, ground }: { theme: PosTheme; ground: bo
   return (
     <Suspense fallback={null}>
       <FestiveLayer theme={theme} ground={ground} />
-    </Suspense>
-  );
-}
-
-/** Per-device on/off switch for the festive tap sound. */
-export function FestiveMusicToggle({ theme }: { theme: PosTheme }) {
-  if (!isFestiveTheme(theme)) return null;
-  return (
-    <Suspense fallback={null}>
-      <FestiveTapToggle />
     </Suspense>
   );
 }

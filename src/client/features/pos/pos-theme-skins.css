@@ -181,18 +181,6 @@ html[data-pos-skin] .staff-area-sidebar__item--takeaway:not(.is-active) {
   color: var(--skin-700);
 }
 
-/* ---------- Header utilities ---------- */
-
-html[data-pos-skin] .staff-pos-music-btn.is-on {
-  border-color: var(--skin-200);
-  background: var(--skin-50);
-  color: var(--skin-500);
-}
-
-html[data-pos-skin] .staff-pos-music-btn:focus-visible {
-  outline-color: var(--skin-700);
-}
-
 /* ---------- Inputs ---------- */
 
 html[data-pos-skin] .ant-input-affix-wrapper-focused,

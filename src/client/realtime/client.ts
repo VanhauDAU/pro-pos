@@ -572,6 +572,11 @@ export class PosRealtimeClient {
             queryKey: ['pos-print-bootstrap'],
             refetchType: 'active',
           }),
+          // Store settings (POS theme included) ride on the same config event.
+          this.queryClient.invalidateQueries({
+            queryKey: ['pos-context'],
+            refetchType: 'active',
+          }),
         );
       }
       if (topics.has('pos.tables') || topics.has('pos.orders')) {
@@ -646,6 +651,7 @@ export class PosRealtimeClient {
           root === 'pos-order-detail' ||
           root === 'pos-print-settings' ||
           root === 'pos-print-bootstrap' ||
+          root === 'pos-context' ||
           root === 'guest-order-requests' ||
           root === 'service-requests' ||
           root === 'table-open-requests' ||

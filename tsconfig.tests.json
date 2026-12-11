@@ -44,6 +44,7 @@
     "src/client/features/pos/pos-order-query.ts",
     "src/client/features/pos/useClosedOrderExit.ts",
     "src/client/features/pos/useLongPress.ts",
+    "src/client/features/pos/pos-skin.ts",
     "src/client/features/pos/pos-notification-tracker.ts",
     "src/client/features/pos/pos-overview-delta.ts",
     "src/client/realtime/client.ts",

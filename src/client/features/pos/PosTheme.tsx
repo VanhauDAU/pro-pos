@@ -6,6 +6,7 @@ import { apiRequest } from '@client/lib/api';
 import { MutedOutlined, SoundOutlined } from '@ant-design/icons';
 import { Tooltip } from 'antd';
 import { FestiveScene } from './PosFestive';
+import { claimPosSkin } from './pos-skin';
 import './pos-theme-skin.generated.css';
 import './pos-theme-skins.css';
 import {
@@ -57,14 +58,7 @@ export function posThemeShellClass(theme: PosTheme) {
 /** Full festive themes re-skin the whole document (portals included) via <html data-pos-skin>. */
 function usePosSkin(theme: PosTheme) {
   const skin = posThemeSkin(theme);
-  useEffect(() => {
-    if (!skin) return;
-    const html = document.documentElement;
-    html.dataset['posSkin'] = skin;
-    return () => {
-      if (html.dataset['posSkin'] === skin) delete html.dataset['posSkin'];
-    };
-  }, [skin]);
+  useEffect(() => (skin ? claimPosSkin(skin) : undefined), [skin]);
 }
 
 export function PosThemeOverlay({ theme, ground }: { theme: PosTheme; ground: boolean }) {

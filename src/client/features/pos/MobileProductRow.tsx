@@ -24,6 +24,9 @@ export function MobileProductRow({
     sequence: number;
   } | null>(null);
   const sequence = useRef(0);
+  // Only rows that are showing (or finishing) the quantity bubble mount a portal,
+  // instead of every row in the menu keeping one in document.body.
+  const [overlayMounted, setOverlayMounted] = useState(false);
 
   const captureInteraction = (event: MouseEvent<HTMLDivElement>) => {
     const button = (event.target as HTMLElement).closest('button');
@@ -48,6 +51,7 @@ export function MobileProductRow({
     const top = viewport?.offsetTop ?? 0;
     const width = viewport?.width ?? window.innerWidth;
     const height = viewport?.height ?? window.innerHeight;
+    setOverlayMounted(true);
     setFeedback({
       x: Math.min(left + width - 44, Math.max(left + 44, anchor.x)),
       y: Math.min(top + height - 76, Math.max(top + 12, anchor.y - 112)),
@@ -81,41 +85,42 @@ export function MobileProductRow({
       <span className="staff-product-picker-mobile__sr-status" role="status" aria-live="polite">
         {feedback ? `${productName}: ${feedback.quantity}` : ''}
       </span>
-      {createPortal(
-        <AnimatePresence>
-          {feedback && (
-            <motion.div
-              key="quantity-feedback"
-              className="staff-product-quantity-glass"
-              style={{ left: feedback.x, top: feedback.y }}
-              initial={reducedMotion ? false : { opacity: 0, y: 22, scale: 0.7 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{
-                opacity: 0,
-                y: reducedMotion ? 0 : -12,
-                scale: reducedMotion ? 1 : 0.94,
-                transition: { type: 'tween', duration: reducedMotion ? 0 : 0.16 },
-              }}
-              transition={
-                reducedMotion
-                  ? { duration: 0 }
-                  : { type: 'spring', stiffness: 420, damping: 27, mass: 0.7 }
-              }
-              aria-hidden="true"
-            >
-              <motion.strong
-                key={feedback.sequence}
-                initial={reducedMotion ? false : { y: feedback.increased ? 8 : -8, scale: 0.8 }}
-                animate={{ y: 0, scale: 1 }}
-                transition={{ duration: reducedMotion ? 0 : 0.18 }}
+      {(overlayMounted || feedback) &&
+        createPortal(
+          <AnimatePresence onExitComplete={() => setOverlayMounted(false)}>
+            {feedback && (
+              <motion.div
+                key="quantity-feedback"
+                className="staff-product-quantity-glass"
+                style={{ left: feedback.x, top: feedback.y }}
+                initial={reducedMotion ? false : { opacity: 0, y: 22, scale: 0.7 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{
+                  opacity: 0,
+                  y: reducedMotion ? 0 : -12,
+                  scale: reducedMotion ? 1 : 0.94,
+                  transition: { type: 'tween', duration: reducedMotion ? 0 : 0.16 },
+                }}
+                transition={
+                  reducedMotion
+                    ? { duration: 0 }
+                    : { type: 'spring', stiffness: 420, damping: 27, mass: 0.7 }
+                }
+                aria-hidden="true"
               >
-                {feedback.quantity}
-              </motion.strong>
-            </motion.div>
-          )}
-        </AnimatePresence>,
-        document.body,
-      )}
+                <motion.strong
+                  key={feedback.sequence}
+                  initial={reducedMotion ? false : { y: feedback.increased ? 8 : -8, scale: 0.8 }}
+                  animate={{ y: 0, scale: 1 }}
+                  transition={{ duration: reducedMotion ? 0 : 0.18 }}
+                >
+                  {feedback.quantity}
+                </motion.strong>
+              </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body,
+        )}
     </div>
   );
 }

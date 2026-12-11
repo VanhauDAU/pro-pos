@@ -1,7 +1,8 @@
 import { Alert, Button } from 'antd';
-import type { CSSProperties } from 'react';
+import { type CSSProperties, useEffect, useState } from 'react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 
+import { REALTIME_UPDATE_REQUIRED_EVENT } from '@client/lib/app-update-events';
 import { useMutationInFlight } from '@client/lib/request-activity';
 
 const UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
@@ -33,6 +34,41 @@ export function PwaUpdatePrompt() {
       }, UPDATE_CHECK_INTERVAL_MS);
     },
   });
+
+  // The server already runs a newer version than this page: live updates are off until reload.
+  const [reloadRequired, setReloadRequired] = useState(false);
+  useEffect(() => {
+    const onUpdateRequired = () => setReloadRequired(true);
+    window.addEventListener(REALTIME_UPDATE_REQUIRED_EVENT, onUpdateRequired);
+    return () => window.removeEventListener(REALTIME_UPDATE_REQUIRED_EVENT, onUpdateRequired);
+  }, []);
+
+  if (reloadRequired && !needRefresh) {
+    return (
+      <Alert
+        className="pwa-update-banner"
+        style={BANNER_STYLE}
+        type="warning"
+        showIcon
+        title="Cần tải lại Pro POS"
+        description={
+          mutationInFlight
+            ? 'Đang hoàn tất thao tác hiện tại, sau đó bạn có thể tải lại.'
+            : 'Máy chủ đã có phiên bản mới. Tải lại để nhận cập nhật trực tiếp.'
+        }
+        action={
+          <Button
+            type="primary"
+            size="small"
+            disabled={mutationInFlight}
+            onClick={() => window.location.reload()}
+          >
+            Tải lại
+          </Button>
+        }
+      />
+    );
+  }
 
   if (!needRefresh) return null;
 

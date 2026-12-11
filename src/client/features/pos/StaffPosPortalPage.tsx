@@ -135,6 +135,7 @@ import { MobileAddDishTab } from './MobileAddDishTab';
 import { closedOrderExit, useClosedOrderExit } from './useClosedOrderExit';
 import { runIdempotentAction } from './idempotent-action';
 import { quickCashAmounts } from './quick-cash';
+import { isCustomVariantName } from './variant-name';
 import { getPosCustomerAccess } from './pos-customer-access';
 import { posThemePrimaryColor } from '@contracts/pos-theme';
 import { PosAppSplash } from './PosAppSplash';
@@ -281,6 +282,15 @@ const StaffPrinterSettingsPage = lazy(async () => {
   const module = await import('./StaffPrinterSettingsPage');
   return { default: module.StaffPrinterSettingsPage };
 });
+
+/**
+ * A job handed to the Print Agent is only queued; "Đã in" would be a guess. The agent's
+ * PRINT_JOB_COMPLETED / FAILED events report the real outcome as toasts.
+ */
+function receiptPrintStatus(result: { success: boolean; isRemote?: boolean }) {
+  if (!result.success) return 'FAILED' as const;
+  return result.isRemote ? ('SENT' as const) : ('PRINTED' as const);
+}
 
 async function printReceipt(
   options: PosReceiptPrintOptions,
@@ -987,18 +997,6 @@ function getProductInitials(name: string): string {
   return name.trim().slice(0, 2).toUpperCase();
 }
 
-export function isCustomVariantName(name: string | null | undefined): boolean {
-  if (!name) return false;
-  const normalized = name.trim().toLowerCase();
-  return (
-    normalized !== '' &&
-    normalized !== 'mặc định' &&
-    normalized !== 'giá mặc định' &&
-    normalized !== 'default' &&
-    normalized !== 'giá thường'
-  );
-}
-
 function formatItemQuantity(
   productType: 'QUANTITY' | 'WEIGHT',
   quantityMilli: number,
@@ -1160,6 +1158,9 @@ function errorText(error: unknown) {
 function mutationHeaders(csrfToken: string) {
   return { 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID() };
 }
+
+/** Product images fetched eagerly at high priority: roughly the first screen of the picker. */
+const PRIORITY_PRODUCT_IMAGES = 8;
 
 /** POST through `runIdempotentAction`, so a re-tap after a lost response is not applied twice. */
 function idempotentJsonRequest<T>(
@@ -4813,7 +4814,10 @@ function OrderEditor({
   const mobilePullDistanceRef = useRef(0);
   const mobilePullRefreshingRef = useRef(false);
   const mobilePullRefreshActionRef = useRef<() => Promise<void>>(async () => undefined);
-  const [mobilePullDistance, setMobilePullDistance] = useState(0);
+  const mobilePullIndicatorRef = useRef<HTMLDivElement | null>(null);
+  // Only the phase is React state; the height follows the finger through the ref, so a pull
+  // does not re-render the whole editor on every touchmove.
+  const [mobilePullPhase, setMobilePullPhase] = useState<'IDLE' | 'PULLING' | 'ARMED'>('IDLE');
   const [mobilePullRefreshing, setMobilePullRefreshing] = useState(false);
   const autoResumePaymentInFlightRef = useRef(false);
   const restoredDraftOrderRef = useRef<string | null>(null);
@@ -5542,6 +5546,15 @@ function OrderEditor({
     }
     return groups;
   }, [visibleCatalog]);
+  /** Position of each group's first product in the whole list, for image priority. */
+  const visibleCatalogGroupOffsets = useMemo(() => {
+    let offset = 0;
+    return visibleCatalogGroups.map((group) => {
+      const start = offset;
+      offset += group.products.length;
+      return start;
+    });
+  }, [visibleCatalogGroups]);
   const isPaymentPending = !isNew && quote.data?.order.status === 'PAYMENT_PENDING';
   const desktopCheckoutOpen =
     !isNew && Boolean(orderId) && isDesktopPayment && searchParams.get('checkout') === '1';
@@ -5744,13 +5757,22 @@ function OrderEditor({
     [orderId, queryClient],
   );
 
+  const applyMobilePullDistance = useCallback((distance: number) => {
+    mobilePullDistanceRef.current = distance;
+    if (mobilePullIndicatorRef.current) {
+      mobilePullIndicatorRef.current.style.height = `${distance}px`;
+    }
+    setMobilePullPhase(
+      distance <= 0 ? 'IDLE' : distance >= MOBILE_PULL_REFRESH_THRESHOLD_PX ? 'ARMED' : 'PULLING',
+    );
+  }, []);
+
   const performMobilePullRefresh = useCallback(async () => {
     if (isNew || !orderId || mobilePullRefreshingRef.current) return;
 
     mobilePullRefreshingRef.current = true;
-    mobilePullDistanceRef.current = MOBILE_PULL_REFRESH_LOADING_PX;
+    applyMobilePullDistance(MOBILE_PULL_REFRESH_LOADING_PX);
     setMobilePullRefreshing(true);
-    setMobilePullDistance(MOBILE_PULL_REFRESH_LOADING_PX);
 
     try {
       await refreshOrder(true);
@@ -5759,11 +5781,10 @@ function OrderEditor({
       messageApi.error(`Không thể làm mới đơn hàng. ${errorText(error)}`);
     } finally {
       mobilePullRefreshingRef.current = false;
-      mobilePullDistanceRef.current = 0;
+      applyMobilePullDistance(0);
       setMobilePullRefreshing(false);
-      setMobilePullDistance(0);
     }
-  }, [isNew, messageApi, orderId, refreshOrder]);
+  }, [applyMobilePullDistance, isNew, messageApi, orderId, refreshOrder]);
 
   useEffect(() => {
     mobilePullRefreshActionRef.current = performMobilePullRefresh;
@@ -5779,10 +5800,7 @@ function OrderEditor({
     const previousOverscrollBehavior = document.documentElement.style.overscrollBehaviorY;
     document.documentElement.style.overscrollBehaviorY = 'none';
 
-    const setPullDistance = (distance: number) => {
-      mobilePullDistanceRef.current = distance;
-      setMobilePullDistance(distance);
-    };
+    const setPullDistance = applyMobilePullDistance;
     const resetGesture = () => {
       touchStartX = null;
       touchStartY = null;
@@ -5851,7 +5869,7 @@ function OrderEditor({
       view.removeEventListener('touchcancel', cancelGesture);
       document.documentElement.style.overscrollBehaviorY = previousOverscrollBehavior;
     };
-  }, [isMobile, isNew, mobileView, orderId, quoteReady]);
+  }, [applyMobilePullDistance, isMobile, isNew, mobileView, orderId, quoteReady]);
 
   const applyClosureSnapshot = (snapshot: OrderClosureSnapshot) => {
     const changedTables = new Map(snapshot.tableSummaries.map((table) => [table.id, table]));
@@ -7745,7 +7763,7 @@ function OrderEditor({
                       <MobilePickerProductItem
                         key={product.productId}
                         product={product}
-                        isPriority={index < 12}
+                        isPriority={index < PRIORITY_PRODUCT_IMAGES}
                         effectiveCount={effectiveCount}
                         committedCount={
                           pickerQuantityIndex.committedCountByProduct.get(product.productId) ?? 0
@@ -7816,16 +7834,19 @@ function OrderEditor({
           <div className="staff-order-mobile-view" ref={mobileOrderViewRef}>
             {!isNew ? (
               <div
-                className={`staff-order-mobile-pull-refresh${mobilePullDistance > 0 ? ' is-visible' : ''}${mobilePullRefreshing ? ' is-refreshing' : ''}`}
-                style={{ height: mobilePullDistance }}
+                ref={(element) => {
+                  mobilePullIndicatorRef.current = element;
+                  if (element) element.style.height = `${mobilePullDistanceRef.current}px`;
+                }}
+                className={`staff-order-mobile-pull-refresh${mobilePullPhase !== 'IDLE' ? ' is-visible' : ''}${mobilePullRefreshing ? ' is-refreshing' : ''}`}
                 role="status"
                 aria-live="polite"
-                aria-hidden={mobilePullDistance === 0}
+                aria-hidden={mobilePullPhase === 'IDLE'}
               >
                 <div className="staff-order-mobile-pull-refresh__content">
                   {mobilePullRefreshing ? (
                     <SyncOutlined spin />
-                  ) : mobilePullDistance >= MOBILE_PULL_REFRESH_THRESHOLD_PX ? (
+                  ) : mobilePullPhase === 'ARMED' ? (
                     <UpOutlined />
                   ) : (
                     <DownOutlined />
@@ -7833,7 +7854,7 @@ function OrderEditor({
                   <span>
                     {mobilePullRefreshing
                       ? 'Đang làm mới đơn hàng...'
-                      : mobilePullDistance >= MOBILE_PULL_REFRESH_THRESHOLD_PX
+                      : mobilePullPhase === 'ARMED'
                         ? 'Thả ra để làm mới'
                         : 'Kéo xuống để làm mới'}
                   </span>
@@ -8733,7 +8754,7 @@ function OrderEditor({
                 </Empty>
               ) : selectedCategory === 'ALL' ? (
                 <div className="staff-product-picker__grouped-list">
-                  {visibleCatalogGroups.map((group) => (
+                  {visibleCatalogGroups.map((group, groupIndex) => (
                     <section
                       key={group.categoryId ?? '__UNCATEGORIZED__'}
                       className="staff-product-category-section"
@@ -8751,7 +8772,12 @@ function OrderEditor({
                           <PosProductCard
                             key={product.productId}
                             product={product}
-                            isPriority={index < 12}
+                            // Only the first screenful overall; a per-group index made every
+                            // category's first 12 images compete with the order data.
+                            isPriority={
+                              (visibleCatalogGroupOffsets[groupIndex] ?? 0) + index <
+                              PRIORITY_PRODUCT_IMAGES
+                            }
                             onSelect={stableChooseProduct}
                           />
                         ))}
@@ -8765,7 +8791,7 @@ function OrderEditor({
                     <PosProductCard
                       key={product.productId}
                       product={product}
-                      isPriority={index < 12}
+                      isPriority={index < PRIORITY_PRODUCT_IMAGES}
                       onSelect={stableChooseProduct}
                     />
                   ))}
@@ -11345,6 +11371,7 @@ function PaymentPage({
   const [returningToOrder, setReturningToOrder] = useState(false);
   const returningToOrderRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
+  const [ownCheckoutCompleted, setOwnCheckoutCompleted] = useState(false);
   const [paymentSuccessData, setPaymentSuccessData] = useState<{
     orderId: string;
     invoiceId: string;
@@ -11353,7 +11380,7 @@ function PaymentPage({
     tableName: string;
     totalVnd: number;
     method: 'CASH' | 'BANK_TRANSFER';
-    printStatus: 'PRINTING' | 'PRINTED' | 'FAILED' | 'SKIPPED';
+    printStatus: 'PRINTING' | 'SENT' | 'PRINTED' | 'FAILED' | 'SKIPPED';
     printError: string | null;
     receiptOptions: PosReceiptPrintOptions;
     shownAt: number;
@@ -11411,6 +11438,16 @@ function PaymentPage({
   useEffect(() => {
     if (quoteReady) finishPosInteraction('payment-verified', 'TAP_TO_VERIFIED', 'PAYMENT');
   }, [quoteReady]);
+
+  // Another device paid or cancelled this order while it was open here (on desktop the order
+  // editor hosting this drawer already does this). Our own checkout is excluded: its success
+  // screen and receipt print own the exit.
+  const ownCheckoutActive = submitting || ownCheckoutCompleted || paymentSuccessData !== null;
+  useClosedOrderExit({
+    orderId: presentation === 'page' && !ownCheckoutActive ? orderId : undefined,
+    order: quote.data?.order,
+    onExit: () => clearPaymentPageActive(orderId),
+  });
 
   const printSettings = useQuery({
     queryKey: ['pos-print-settings'],
@@ -11487,7 +11524,7 @@ function PaymentPage({
           current
             ? {
                 ...current,
-                printStatus: printResult.success ? 'PRINTED' : 'FAILED',
+                printStatus: receiptPrintStatus(printResult),
                 printError: printResult.success
                   ? null
                   : (printResult.message ?? 'Không thể in hóa đơn.'),
@@ -11879,6 +11916,7 @@ function PaymentPage({
         (result.tableSummaries ?? []).map((table) => [table.id, table]),
       );
       paymentCompleted = true;
+      setOwnCheckoutCompleted(true);
       const paymentPrintIdentity = printIdentityAfterCheckout(result, andPrint);
       if (changedTables.size > 0) {
         queryClient.setQueryData<PosTable[]>(['pos-tables'], (cached) => {
@@ -11950,7 +11988,7 @@ function PaymentPage({
               current?.orderId === completedOrderId
                 ? {
                     ...current,
-                    printStatus: printResult.success ? 'PRINTED' : 'FAILED',
+                    printStatus: receiptPrintStatus(printResult),
                     printError: printResult.success
                       ? null
                       : (printResult.message ?? 'Không thể in hóa đơn.'),
@@ -12802,16 +12840,18 @@ function PaymentPage({
               <div className="pos-payment-celebration__row">
                 <span>Hóa đơn</span>
                 <span
-                  className={`pos-payment-celebration__print-badge is-${paymentSuccessData.printStatus.toLowerCase()}`}
+                  className={`pos-payment-celebration__print-badge is-${paymentSuccessData.printStatus === 'SENT' ? 'printed' : paymentSuccessData.printStatus.toLowerCase()}`}
                   title={paymentSuccessData.printError ?? undefined}
                 >
                   {paymentSuccessData.printStatus === 'PRINTING'
                     ? 'Đang in tự động...'
-                    : paymentSuccessData.printStatus === 'PRINTED'
-                      ? 'Đã in'
-                      : paymentSuccessData.printStatus === 'FAILED'
-                        ? 'Chưa in được'
-                        : 'Chưa in'}
+                    : paymentSuccessData.printStatus === 'SENT'
+                      ? 'Đã gửi lệnh in'
+                      : paymentSuccessData.printStatus === 'PRINTED'
+                        ? 'Đã in'
+                        : paymentSuccessData.printStatus === 'FAILED'
+                          ? 'Chưa in được'
+                          : 'Chưa in'}
                 </span>
               </div>
             </div>
@@ -12872,6 +12912,11 @@ function StaffPosPortalReady({ bootstrap }: { bootstrap: AppBootstrapResponse })
   const auth = { data: bootstrap.auth };
   const posContext = { data: bootstrap.pos?.context };
   const posTheme = usePosTheme(posContext.data);
+  // Stable object: a new one each render makes antd rebuild its config context.
+  const antdTheme = useMemo(
+    () => ({ token: { colorPrimary: posThemePrimaryColor(posTheme, BRAND), borderRadius: 8 } }),
+    [posTheme],
+  );
   useEffect(() => {
     setPosPerformanceCsrfToken(auth.data?.csrfToken);
     return () => setPosPerformanceCsrfToken(null);
@@ -13032,9 +13077,7 @@ function StaffPosPortalReady({ bootstrap }: { bootstrap: AppBootstrapResponse })
   const paymentOrderId = isPayment ? location.pathname.split('/')[3] : undefined;
 
   return (
-    <ConfigProvider
-      theme={{ token: { colorPrimary: posThemePrimaryColor(posTheme, BRAND), borderRadius: 8 } }}
-    >
+    <ConfigProvider theme={antdTheme}>
       <RealtimeProvider>
         <PosNotificationsProvider>
           <div

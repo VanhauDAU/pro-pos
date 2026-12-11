@@ -14,7 +14,7 @@ import type { AuthContextResponse } from '@contracts/auth';
 import type { GuestOrderRequestDto } from '@contracts/qr-order';
 import { apiRequest, jsonRequest } from '@client/lib/api';
 import { usePosPollingInterval } from '@client/realtime/RealtimeProvider';
-import { isCustomVariantName } from './StaffPosPortalPage';
+import { isCustomVariantName } from './variant-name';
 
 function formatVnd(amount: number) {
   return new Intl.NumberFormat('vi-VN').format(Math.round(amount));

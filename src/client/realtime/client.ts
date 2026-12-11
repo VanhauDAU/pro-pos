@@ -13,6 +13,7 @@ import { playPosSound } from '@client/lib/sound';
 import { recordPwaPrintTcpStart } from '@client/lib/print-performance';
 import type { PosOverviewOrder, PosOverviewSnapshot, PosOverviewTable } from '@contracts/pos';
 import { mergePosOverviewDelta } from '@client/features/pos/pos-overview-delta';
+import type { RefreshableOrderQuote } from '@client/features/pos/pos-order-query';
 
 export type RealtimeConnectionStatus = 'DISABLED' | 'CONNECTING' | 'CONNECTED' | 'RECONNECTING';
 
@@ -92,6 +93,9 @@ export class PosRealtimeClient {
       lastSeenAt: number,
     ) => void,
     private readonly onStaffPresenceBatch?: (onlineUserIds: string[]) => void,
+    private readonly onStaffBroadcast?: (
+      frame: Extract<RealtimeServerFrame, { type: 'staff_broadcast' }>,
+    ) => void,
   ) {
     const stored = sessionStorage.getItem(this.cursorKey);
     const parsed = stored === null ? null : Number(stored);
@@ -221,8 +225,43 @@ export class PosRealtimeClient {
         this.onStaffPresence?.(frame.userId, frame.isOnline, frame.lastSeenAt);
       }
       if (frame.type === 'device_push_prompt') {
-        window.dispatchEvent(new CustomEvent('propos:request-push-prompt', { detail: frame }));
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('propos:request-push-prompt', { detail: frame }));
+        }
         this.onPushPromptRequested?.();
+      }
+      if (frame.type === 'staff_broadcast') {
+        if (
+          typeof window !== 'undefined' &&
+          typeof window.dispatchEvent === 'function' &&
+          typeof CustomEvent !== 'undefined'
+        ) {
+          window.dispatchEvent(new CustomEvent('propos:staff-broadcast', { detail: frame }));
+        }
+        if (frame.action === 'RESPONDED') {
+          void this.queryClient.invalidateQueries({
+            queryKey: ['owner-broadcasts'],
+            refetchType: 'active',
+          });
+          void this.queryClient.invalidateQueries({
+            queryKey: ['owner-broadcast-detail', frame.broadcastId],
+            refetchType: 'active',
+          });
+        } else {
+          void this.queryClient.invalidateQueries({
+            queryKey: ['pos-active-broadcast'],
+            refetchType: 'active',
+          });
+          void this.queryClient.invalidateQueries({
+            queryKey: ['owner-broadcasts'],
+            refetchType: 'active',
+          });
+          void this.queryClient.invalidateQueries({
+            queryKey: ['owner-broadcast-detail', frame.broadcastId],
+            refetchType: 'active',
+          });
+        }
+        this.onStaffBroadcast?.(frame);
       }
     });
 
@@ -434,6 +473,37 @@ export class PosRealtimeClient {
       recordPwaPrintTcpStart(event.data.printJobId, event.eventId);
     }
     if (this.isOwnMutation(event)) return;
+    if (event.type === 'pos.order.closed' && event.aggregate.type === 'ORDER') {
+      const status =
+        event.data.reason === 'CHECKOUT_COMPLETED'
+          ? 'PAID'
+          : event.data.reason === 'CANCELLED'
+            ? 'CANCELLED'
+            : null;
+      if (status) {
+        // A confirmed remote closure is terminal: let active editors leave immediately,
+        // even if the subsequent quote refresh is slow or the network is unavailable.
+        void this.queryClient.cancelQueries({
+          queryKey: ['pos-order-quote', event.aggregate.id],
+          exact: true,
+        });
+        this.queryClient.setQueryData<RefreshableOrderQuote>(
+          ['pos-order-quote', event.aggregate.id],
+          (current) => {
+            if (
+              !current ||
+              current.order.id !== event.aggregate.id ||
+              current.order.version > event.aggregate.version
+            )
+              return current;
+            return {
+              ...current,
+              order: { ...current.order, status, version: event.aggregate.version },
+            };
+          },
+        );
+      }
+    }
     const overviewDeltaApplied = this.applyOverviewDelta(event);
     for (const topic of event.topics) {
       if (overviewDeltaApplied && (topic === 'pos.orders' || topic === 'pos.tables')) continue;
@@ -579,7 +649,9 @@ export class PosRealtimeClient {
           root === 'guest-order-requests' ||
           root === 'service-requests' ||
           root === 'table-open-requests' ||
-          root === 'staff-notification-audit'
+          root === 'staff-notification-audit' ||
+          root === 'pos-active-broadcast' ||
+          root === 'owner-broadcasts'
         );
       },
       refetchType: 'active',

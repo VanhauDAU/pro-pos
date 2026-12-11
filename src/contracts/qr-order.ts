@@ -69,6 +69,7 @@ export interface GuestMenuVariant {
   id: string;
   name: string;
   salePriceVnd: number;
+  mediaId?: string | null;
   /** Present for Owner menu configuration; guest data only includes enabled variants. */
   qrOrderEnabled?: boolean;
 }

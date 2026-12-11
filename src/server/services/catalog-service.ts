@@ -546,6 +546,12 @@ export class CatalogService {
     if (input.mediaId && !(await this.repository.findActiveMedia(storeId, input.mediaId))) {
       throw new AppError('MEDIA_NOT_FOUND', 'Không tìm thấy ảnh mặt hàng.', 404);
     }
+    const variantList = input.variants ?? [];
+    for (const variant of variantList) {
+      if (variant.mediaId && !(await this.repository.findActiveMedia(storeId, variant.mediaId))) {
+        throw new AppError('MEDIA_NOT_FOUND', 'Không tìm thấy ảnh phiên bản mặt hàng.', 404);
+      }
+    }
     const id = crypto.randomUUID();
     const now = Date.now();
     await this.repository.createProduct({
@@ -559,13 +565,14 @@ export class CatalogService {
       avatarType: input.avatarType ?? 'COLOR',
       avatarColor: input.avatarColor ?? null,
       mediaId: input.mediaId ?? null,
-      variants: (input.variants ?? []).map((variant) => ({
+      variants: variantList.map((variant) => ({
         id: crypto.randomUUID(),
         displayCode: `MH${crypto.randomUUID().replaceAll('-', '').slice(0, 12).toUpperCase()}`,
         name: variant.name.trim(),
         salePriceVnd: variant.salePriceVnd,
         costPriceVnd: variant.costPriceVnd ?? 0,
         promptPrice: variant.promptPrice ?? false,
+        mediaId: variantList.length >= 2 ? (variant.mediaId ?? null) : null,
       })),
       now,
     });
@@ -645,6 +652,12 @@ export class CatalogService {
     if (input.mediaId && !(await this.repository.findActiveMedia(storeId, input.mediaId))) {
       throw new AppError('MEDIA_NOT_FOUND', 'Không tìm thấy ảnh mặt hàng.', 404);
     }
+    const variantList = input.variants ?? [];
+    for (const variant of variantList) {
+      if (variant.mediaId && !(await this.repository.findActiveMedia(storeId, variant.mediaId))) {
+        throw new AppError('MEDIA_NOT_FOUND', 'Không tìm thấy ảnh phiên bản mặt hàng.', 404);
+      }
+    }
     const existingVariants = await this.repository.listProductVariants(storeId, productId);
     const variantById = new Map(existingVariants.results.map((variant) => [variant.id, variant]));
     const now = Date.now();
@@ -659,7 +672,7 @@ export class CatalogService {
       avatarType: input.avatarType ?? 'COLOR',
       avatarColor: input.avatarColor ?? null,
       mediaId: input.mediaId ?? null,
-      variants: (input.variants ?? []).map((variant) => {
+      variants: variantList.map((variant) => {
         const displayCode = variant.id
           ? String(variantById.get(variant.id)?.displayCode ?? '')
           : `MH${crypto.randomUUID().replaceAll('-', '').slice(0, 12).toUpperCase()}`;
@@ -670,12 +683,14 @@ export class CatalogService {
           salePriceVnd: number | null;
           costPriceVnd: number;
           promptPrice: boolean;
+          mediaId?: string | null;
         } = {
           displayCode,
           name: variant.name.trim(),
           salePriceVnd: variant.salePriceVnd,
           costPriceVnd: variant.costPriceVnd ?? 0,
           promptPrice: variant.promptPrice ?? false,
+          mediaId: variantList.length >= 2 ? (variant.mediaId ?? null) : null,
         };
         if (variant.id) item.id = variant.id;
         return item;

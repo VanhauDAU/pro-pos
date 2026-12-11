@@ -98,7 +98,12 @@ self.addEventListener('push', (event) => {
         // Non-blocking
       }
 
-      const defaultActionTitle = payload.kind === 'ORDER_PAID' ? 'Xem hóa đơn' : 'Mở POS';
+      const defaultActionTitle =
+        payload.kind === 'ORDER_PAID'
+          ? 'Xem hóa đơn'
+          : payload.kind === 'STAFF_BROADCAST'
+            ? 'Xem thông báo'
+            : 'Mở POS';
       const defaultUrl = payload.kind === 'ORDER_PAID' ? '/pos' : '/pos/qr-order';
 
       const soundMap = {
@@ -109,6 +114,8 @@ self.addEventListener('push', (event) => {
         CALL_STAFF: '/sounds/sound_yeuccaumoban.mp3',
         CHECKOUT_REQUEST: '/sounds/sound_yeucauthanhtoan.mp3',
         TABLE_OPEN_REQUEST: '/sounds/sound_yeuccaumoban.mp3',
+        STAFF_BROADCAST: '/sounds/sound_ting.mp3',
+        NOTIFICATION_CHIME: '/sounds/sound_ting.mp3',
       };
       const soundFile =
         (payload.soundType && soundMap[payload.soundType]) ||

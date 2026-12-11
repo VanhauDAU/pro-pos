@@ -130,4 +130,10 @@ export type RealtimeServerFrame =
       userId: string;
       isOnline: boolean;
       lastSeenAt: number;
+    }
+  | {
+      type: 'staff_broadcast';
+      storeId: string;
+      broadcastId: string;
+      action: 'CREATED' | 'CANCELLED' | 'DELETED' | 'RESPONDED';
     };

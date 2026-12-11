@@ -353,7 +353,8 @@ export class QrOrderRepository {
                 c.name AS categoryName, p.avatar_type AS avatarType,
                 p.avatar_color AS avatarColor, p.media_id AS mediaId,
                 u.name AS unitName, pv.id AS variantId, pv.name AS variantName,
-                pv.sale_price AS salePriceVnd, pv.qr_order_enabled AS qrOrderEnabled
+                pv.sale_price AS salePriceVnd, pv.qr_order_enabled AS qrOrderEnabled,
+                pv.media_id AS variantMediaId
          FROM products p
          JOIN product_variants pv ON pv.product_id = p.id AND pv.store_id = p.store_id
            AND pv.status = 'ACTIVE' AND pv.prompt_price = 0 AND pv.sale_price IS NOT NULL
@@ -379,6 +380,7 @@ export class QrOrderRepository {
         variantId: string;
         variantName: string;
         salePriceVnd: number;
+        variantMediaId?: string | null;
       }>();
     const products = new Map<string, GuestMenuProduct>();
     for (const row of result.results) {
@@ -399,6 +401,7 @@ export class QrOrderRepository {
         name: row.variantName,
         salePriceVnd: row.salePriceVnd,
         qrOrderEnabled: row.qrOrderEnabled === 1,
+        mediaId: row.variantMediaId ?? null,
       });
       products.set(row.productId, product);
     }

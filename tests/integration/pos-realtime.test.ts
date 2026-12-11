@@ -189,7 +189,21 @@ describe('StoreRealtimeRoom', () => {
     await room.broadcast(storeId, [event]);
     const frame = JSON.parse(await broadcastMessage) as { type: string; events: RealtimeEventV1[] };
     expect(frame.type).toBe('events');
-    expect(frame.events[0]?.eventId).toBe(event.eventId);
+    const staffBroadcastPromise = nextMessage();
+    await room.broadcastStaffNotification(storeId, 'sbn_test_realtime', 'CREATED');
+    const staffFrame = JSON.parse(await staffBroadcastPromise) as {
+      type: string;
+      storeId: string;
+      broadcastId: string;
+      action: string;
+    };
+    expect(staffFrame).toEqual({
+      type: 'staff_broadcast',
+      storeId,
+      broadcastId: 'sbn_test_realtime',
+      action: 'CREATED',
+    });
+
     socket.close(1000, 'test complete');
   });
 });

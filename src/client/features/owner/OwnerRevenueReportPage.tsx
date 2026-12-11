@@ -1,6 +1,7 @@
 import {
   ArrowLeftOutlined,
   ClockCircleOutlined,
+  EyeOutlined,
   FileExcelOutlined,
   PrinterOutlined,
   ReloadOutlined,
@@ -20,12 +21,13 @@ import {
 } from 'antd';
 import type { TableColumnsType } from 'antd';
 import dayjs from 'dayjs';
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState, type UIEvent } from 'react';
 import * as XLSX from 'xlsx';
 import { apiRequest, jsonRequest } from '@client/lib/api';
 import type { AuthContextResponse } from '@contracts/auth';
 import {
   revenueReportTypePermissions,
+  type RevenueReportAccessLogDto,
   type RevenueReportResponseDto,
   type RevenueReportTimeRange,
   type RevenueReportTimelineRowDto,
@@ -54,6 +56,9 @@ const TITLES = Object.fromEntries(REPORT_OPTIONS.map((item) => [item.value, item
   RevenueReportType,
   string
 >;
+const RANGE_LABELS = Object.fromEntries(
+  RANGE_OPTIONS.map((item) => [item.value, item.label]),
+) as Record<RevenueReportTimeRange, string>;
 const money = (value: number) => `${new Intl.NumberFormat('vi-VN').format(value)} đ`;
 function timestamp(value: number, timezone: string) {
   return new Intl.DateTimeFormat('vi-VN', {
@@ -72,19 +77,134 @@ function MiniKpi({
   tone = 'blue',
   detail,
   featured = false,
+  active = false,
 }: {
   label: string;
   value: string;
   tone?: string;
   detail?: string;
   featured?: boolean;
+  active?: boolean;
 }) {
   return (
-    <div className={`revenue-compact-kpi is-${tone}${featured ? ' is-featured' : ''}`}>
+    <div
+      data-revenue-kpi
+      className={`revenue-compact-kpi is-${tone}${featured ? ' is-featured' : ''}${active ? ' is-active' : ''}`}
+    >
       <span>{label}</span>
       <strong>{value}</strong>
       {detail ? <small>{detail}</small> : null}
     </div>
+  );
+}
+
+function MobileInsights({ data }: { data: RevenueReportResponseDto }) {
+  const peakHour = data.hourlyAverage.reduce<(typeof data.hourlyAverage)[number] | null>(
+    (peak, point) => (!peak || point.averageRevenue > peak.averageRevenue ? point : peak),
+    null,
+  );
+  const gross = data.summary.grossRevenue;
+  const totalOrders = data.summary.completedInvoiceCount + data.summary.cancelledOrderCount;
+  const insights = [
+    {
+      label: 'Giờ bán tốt nhất',
+      value: peakHour?.averageRevenue ? peakHour.label : 'Chưa có',
+      detail: peakHour?.averageRevenue
+        ? `${money(peakHour.averageRevenue)} trung bình`
+        : 'Chưa đủ dữ liệu',
+    },
+    {
+      label: 'Tỷ lệ giảm giá',
+      value: gross > 0 ? `${((data.summary.discountAmount / gross) * 100).toFixed(1)}%` : '0%',
+      detail: money(data.summary.discountAmount),
+    },
+    {
+      label: 'Mặt hàng / hóa đơn',
+      value: String(data.summary.averageItemsPerInvoice),
+      detail: `${data.summary.productQuantity} mặt hàng đã bán`,
+    },
+    {
+      label: 'Tỷ lệ đơn hủy',
+      value:
+        totalOrders > 0
+          ? `${((data.summary.cancelledOrderCount / totalOrders) * 100).toFixed(1)}%`
+          : '0%',
+      detail: `${data.summary.cancelledOrderCount} đơn đã hủy`,
+    },
+  ];
+  return (
+    <section className="revenue-mobile-insights" aria-label="Điểm đáng chú ý">
+      <div className="revenue-card-title">
+        <h3>Điểm đáng chú ý</h3>
+        <span>Tóm tắt nhanh</span>
+      </div>
+      <div>
+        {insights.map((insight) => (
+          <article key={insight.label}>
+            <span>{insight.label}</span>
+            <strong>{insight.value}</strong>
+            <small>{insight.detail}</small>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function RevenueAccessHistory({
+  logs,
+  loading,
+  timezone,
+  onRefresh,
+}: {
+  logs: RevenueReportAccessLogDto[];
+  loading: boolean;
+  timezone: string;
+  onRefresh: () => void;
+}) {
+  return (
+    <section className="revenue-access-history revenue-compact-card">
+      <div className="revenue-card-title">
+        <div>
+          <h3>
+            <EyeOutlined /> Nhân viên đã xem báo cáo
+          </h3>
+          <span>Lịch sử truy cập được tự động xóa sau 7 ngày</span>
+        </div>
+        <Button
+          type="text"
+          size="small"
+          aria-label="Làm mới lịch sử truy cập"
+          icon={<ReloadOutlined spin={loading} />}
+          onClick={onRefresh}
+        />
+      </div>
+      {loading && logs.length === 0 ? (
+        <Skeleton active paragraph={{ rows: 2 }} />
+      ) : logs.length === 0 ? (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Chưa có nhân viên xem báo cáo" />
+      ) : (
+        <div className="revenue-access-list">
+          {logs.map((log) => (
+            <article key={log.id}>
+              <span className="revenue-access-avatar">
+                {log.actorName.trim().charAt(0).toUpperCase()}
+              </span>
+              <div>
+                <strong>{log.actorName}</strong>
+                <span>
+                  {TITLES[log.reportType]} · {RANGE_LABELS[log.timeRange]}
+                </span>
+              </div>
+              <div>
+                <strong>{timestamp(log.viewedAt, timezone)}</strong>
+                <span>{log.deviceName ?? 'Thiết bị chưa xác định'}</span>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -141,6 +261,7 @@ export function OwnerRevenueReportPage({
   const [toMinute, setToMinute] = useState(0);
   const [hourOpen, setHourOpen] = useState(false);
   const [printing, setPrinting] = useState(false);
+  const [activeKpi, setActiveKpi] = useState(0);
   const [draft, setDraft] = useState({
     mode: 'all' as 'all' | 'custom',
     fromHour: 0,
@@ -174,6 +295,7 @@ export function OwnerRevenueReportPage({
   useEffect(() => {
     if (reportType !== 'STAFF_REVENUE') setEmployeeId(null);
   }, [reportType]);
+  useEffect(() => setActiveKpi(0), [reportType]);
   const params = useMemo(() => {
     const value = new URLSearchParams({
       reportType,
@@ -198,12 +320,36 @@ export function OwnerRevenueReportPage({
       apiRequest<RevenueReportResponseDto>(`${apiPrefix}/reports/revenue?${appliedParams!}`),
     enabled: Boolean(appliedParams) && allowedReports.length > 0,
   });
+  const accessLogsQuery = useQuery({
+    queryKey: ['revenue-report-access-logs', apiPrefix],
+    queryFn: () =>
+      apiRequest<RevenueReportAccessLogDto[]>(`${apiPrefix}/reports/revenue/access-logs`),
+    enabled: isOwner,
+    staleTime: 30_000,
+  });
   const data = reportQuery.data;
   const hasData = Boolean(
     data && (data.summary.completedInvoiceCount || data.summary.cancelledOrderCount),
   );
   const canExport = isOwner || userPermissions?.includes('report.revenue.export');
   const canPrint = isOwner || userPermissions?.includes('report.revenue.print');
+  const handleKpiScroll = (event: UIEvent<HTMLElement>) => {
+    const container = event.currentTarget;
+    const containerRect = container.getBoundingClientRect();
+    const anchor = containerRect.left + containerRect.width / 2;
+    const cards = Array.from(container.querySelectorAll<HTMLElement>('[data-revenue-kpi]'));
+    let closestIndex = 0;
+    let closestDistance = Number.POSITIVE_INFINITY;
+    cards.forEach((card, index) => {
+      const cardRect = card.getBoundingClientRect();
+      const distance = Math.abs(cardRect.left + cardRect.width / 2 - anchor);
+      if (distance < closestDistance) {
+        closestDistance = distance;
+        closestIndex = index;
+      }
+    });
+    setActiveKpi(closestIndex);
+  };
   const hourLabel =
     hourMode === 'all'
       ? 'Cả ngày'
@@ -531,18 +677,24 @@ export function OwnerRevenueReportPage({
             </span>
             <small>Cập nhật {timestamp(data.generatedAt, data.timezone)}</small>
           </div>
-          <section className="revenue-compact-kpis">
+          <section
+            key={data.reportType}
+            className="revenue-compact-kpis"
+            onScroll={handleKpiScroll}
+          >
             {data.reportType === 'CANCELLATIONS' ? (
               <>
                 <MiniKpi
                   label="Đơn hủy"
                   value={String(data.summary.cancelledOrderCount)}
                   tone="red"
+                  active={activeKpi === 0}
                 />
                 <MiniKpi
                   label="Giá trị hủy"
                   value={money(data.summary.cancelledAmount)}
                   tone="red"
+                  active={activeKpi === 1}
                 />
               </>
             ) : (
@@ -553,17 +705,20 @@ export function OwnerRevenueReportPage({
                   tone="green"
                   detail={`${data.summary.completedInvoiceCount} hóa đơn · TB ${money(data.summary.averageRevenuePerInvoice)}/HĐ`}
                   featured
+                  active={activeKpi === 0}
                 />
                 <MiniKpi
                   label="Tiền hàng"
                   value={money(data.summary.goodsRevenue ?? data.summary.grossRevenue)}
                   detail="Mặt hàng trước giảm giá"
+                  active={activeKpi === 1}
                 />
                 <MiniKpi
                   label="Tiền giờ"
                   value={money(data.summary.timeRevenue ?? 0)}
                   tone="violet"
                   detail="Dịch vụ bàn/phòng"
+                  active={activeKpi === 2}
                 />
                 <MiniKpi
                   label="Giảm giá"
@@ -574,18 +729,21 @@ export function OwnerRevenueReportPage({
                       ? `${((data.summary.discountAmount / data.summary.grossRevenue) * 100).toFixed(1)}% tổng trước giảm`
                       : '0% tổng trước giảm'
                   }
+                  active={activeKpi === 3}
                 />
                 <MiniKpi
                   label="Hóa đơn"
                   value={String(data.summary.completedInvoiceCount)}
                   tone="violet"
                   detail={`${data.summary.productQuantity} mặt hàng`}
+                  active={activeKpi === 4}
                 />
                 <MiniKpi
                   label="TB/HĐ"
                   value={money(data.summary.averageRevenuePerInvoice)}
                   tone="green"
                   detail={`${data.summary.averageItemsPerInvoice} mặt hàng/HĐ`}
+                  active={activeKpi === 5}
                 />
               </>
             )}
@@ -661,6 +819,7 @@ export function OwnerRevenueReportPage({
                   </section>
                 ) : null}
               </div>
+              {data.reportType === 'OVERVIEW' ? <MobileInsights data={data} /> : null}
               {data.reportType === 'OVERVIEW' ? (
                 <section className="revenue-compact-card revenue-detail-table-card">
                   <div className="revenue-card-title">
@@ -682,6 +841,14 @@ export function OwnerRevenueReportPage({
             <Empty description="Chưa có dữ liệu trong kỳ đã chọn" />
           )}
         </>
+      ) : null}
+      {isOwner ? (
+        <RevenueAccessHistory
+          logs={accessLogsQuery.data ?? []}
+          loading={accessLogsQuery.isFetching}
+          timezone={data?.timezone ?? 'Asia/Ho_Chi_Minh'}
+          onRefresh={() => void accessLogsQuery.refetch()}
+        />
       ) : null}
       <Modal
         open={hourOpen}

@@ -1,5 +1,6 @@
 import 'antd/dist/reset.css';
 import '@client/styles/base.css';
+import './mobile-product-picker.css';
 
 import {
   AppstoreFilled,
@@ -94,13 +95,15 @@ import {
   Suspense,
   type ReactNode,
   useCallback,
+  useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
 import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { motion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
 
 import type { AuthContextResponse } from '@contracts/auth';
 import type { AppBootstrapResponse } from '@contracts/app-bootstrap';
@@ -127,6 +130,9 @@ import {
 } from '@domain/receipt/receipt-generator';
 import { buildFixedVietQrImageUrl } from '@domain/receipt/receipt-document';
 import { PosCustomerSelector } from './PosCustomerSelector';
+import { MobileProductRow } from './MobileProductRow';
+import { MobileAddDishTab } from './MobileAddDishTab';
+import { closedOrderExit, useClosedOrderExit } from './useClosedOrderExit';
 import { getPosCustomerAccess } from './pos-customer-access';
 import { PosAppSplash } from './PosAppSplash';
 import { PosThemeOverlay, usePosTheme } from './PosTheme';
@@ -406,6 +412,7 @@ interface CatalogVariant {
   name: string;
   salePriceVnd: number | null;
   promptPrice: 0 | 1;
+  mediaId?: string | null;
 }
 
 interface CatalogProduct {
@@ -433,7 +440,7 @@ interface OrderQuote {
     version: number;
     openedAt: number;
     openedByName?: string | null;
-    status: 'OPEN' | 'PAYMENT_PENDING';
+    status: 'OPEN' | 'PAYMENT_PENDING' | 'PAID' | 'CANCELLED';
     note: string | null;
     guestCount?: number;
     customerName?: string | null;
@@ -1093,6 +1100,19 @@ function errorText(error: unknown) {
 
 function mutationHeaders(csrfToken: string) {
   return { 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID() };
+}
+
+/**
+ * Returns a function with a stable identity that always calls the latest `fn`.
+ * Lets memoized children (product rows/cards) skip re-rendering when the parent
+ * re-renders for unrelated reasons (clock ticks, typing, other rows changing).
+ */
+function useStableCallback<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const fnRef = useRef(fn);
+  useLayoutEffect(() => {
+    fnRef.current = fn;
+  });
+  return useCallback((...args: A) => fnRef.current(...args), []);
 }
 
 function useDebouncedValue<T>(value: T, delayMs: number): T {
@@ -1796,16 +1816,16 @@ function MorePage({ auth }: { auth: AuthContextResponse }) {
     <div className="staff-more-page">
       {holder}
       <section className="staff-profile-hero">
-        <div style={{ position: 'relative', display: 'inline-block' }}>
-          <Avatar size={76} icon={<UserOutlined />} />
+        <div className="staff-profile-avatar-wrap">
+          <Avatar className="staff-profile-avatar" size={64} icon={<UserOutlined />} />
           <span
             className="owner-staff-online-dot"
             style={{ width: 16, height: 16, border: '3px solid #fff', bottom: 2, right: 2 }}
             title="Đang hoạt động"
           />
         </div>
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <div className="staff-profile-copy">
+          <div className="staff-profile-name-row">
             <Typography.Title level={2} style={{ margin: 0 }}>
               {auth.actor!.displayName}
             </Typography.Title>
@@ -3526,27 +3546,33 @@ function OrderItemDetailModal({
       <div className="staff-item-modal__body">
         <div className="staff-item-modal__scrollable-content">
           <div className="staff-item-modal__avatar-wrap">
-            <div
-              className={`staff-item-modal__avatar-box ${product?.avatarType === 'IMAGE' && product?.mediaId ? 'has-image' : 'has-color'}`}
-              style={{
-                background:
-                  product?.avatarType === 'IMAGE' && product?.mediaId
-                    ? undefined
-                    : product?.avatarColor || '#0975f7',
-              }}
-            >
-              {product?.avatarType === 'IMAGE' && product?.mediaId ? (
-                <img
-                  src={`/api/v1/media/${product.mediaId}`}
-                  alt={item.productName}
-                  className="staff-item-modal__avatar-img"
-                />
-              ) : (
-                <span className="staff-item-modal__avatar-letter">
-                  {getProductInitials(item.productName)}
-                </span>
-              )}
-            </div>
+            {(() => {
+              const effectiveAvatarMediaId =
+                currentVariant?.mediaId ||
+                (product?.avatarType === 'IMAGE' ? product?.mediaId : null);
+              return (
+                <div
+                  className={`staff-item-modal__avatar-box ${effectiveAvatarMediaId ? 'has-image' : 'has-color'}`}
+                  style={{
+                    background: effectiveAvatarMediaId
+                      ? undefined
+                      : product?.avatarColor || '#0975f7',
+                  }}
+                >
+                  {effectiveAvatarMediaId ? (
+                    <img
+                      src={`/api/v1/media/${effectiveAvatarMediaId}`}
+                      alt={item.productName}
+                      className="staff-item-modal__avatar-img"
+                    />
+                  ) : (
+                    <span className="staff-item-modal__avatar-letter">
+                      {getProductInitials(item.productName)}
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {variants.length > 1 ? (
@@ -3568,6 +3594,20 @@ function OrderItemDetailModal({
                         <div className={`staff-item-modal__radio ${isChecked ? 'is-checked' : ''}`}>
                           {isChecked ? <div className="staff-item-modal__radio-inner" /> : null}
                         </div>
+                        {v.mediaId ? (
+                          <img
+                            src={`/api/v1/media/${v.mediaId}`}
+                            alt=""
+                            style={{
+                              width: 28,
+                              height: 28,
+                              borderRadius: 6,
+                              objectFit: 'cover',
+                              flexShrink: 0,
+                              marginRight: 2,
+                            }}
+                          />
+                        ) : null}
                         <span className="staff-item-modal__variant-name">{v.name}</span>
                       </div>
                       <strong className="staff-item-modal__variant-price">
@@ -4402,6 +4442,144 @@ const PosProductCard = memo(function PosProductCard({
   );
 });
 
+type MobilePickerProductItemProps = {
+  product: CatalogProduct;
+  isPriority: boolean;
+  effectiveCount: number;
+  committedCount: number;
+  onChoose: (product: CatalogProduct, event?: React.MouseEvent) => void;
+  onDecrement: (product: CatalogProduct, variant: CatalogVariant) => void;
+};
+
+// Memoized so a tap only re-renders the row whose quantity changed, not the whole menu.
+const MobilePickerProductItem = memo(function MobilePickerProductItem({
+  product,
+  isPriority,
+  effectiveCount,
+  committedCount,
+  onChoose,
+  onDecrement,
+}: MobilePickerProductItemProps) {
+  const prices = product.variants.map((v) => v.salePriceVnd).filter((p): p is number => p !== null);
+  const minPrice = prices.length > 0 ? Math.min(...prices) : null;
+  const maxPrice = prices.length > 0 ? Math.max(...prices) : null;
+
+  return (
+    <MobileProductRow
+      quantity={effectiveCount}
+      quantityLabel={formatDecimal(effectiveCount)}
+      productName={product.productName}
+    >
+      <button
+        type="button"
+        className="staff-product-compact-row__main"
+        onClick={(e) => onChoose(product, e)}
+        aria-label={`Chọn ${product.productName}`}
+      >
+        <div
+          className={`staff-product-compact-row__visual ${product.avatarType === 'IMAGE' && product.mediaId ? 'has-image' : 'has-color'}`}
+          style={{
+            background:
+              product.avatarType === 'IMAGE' && product.mediaId
+                ? undefined
+                : product.avatarColor || '#0975f7',
+          }}
+        >
+          {product.isPopular ? (
+            <span
+              className="staff-product-compact-row__hot-icon"
+              title="Bán chạy gần đây"
+              aria-label="Bán chạy gần đây"
+            >
+              <FireFilled aria-hidden="true" />
+            </span>
+          ) : null}
+          {product.avatarType === 'IMAGE' && product.mediaId ? (
+            <img
+              src={`/api/v1/media/${product.mediaId}`}
+              alt=""
+              loading={isPriority ? 'eager' : 'lazy'}
+              fetchPriority={isPriority ? 'high' : 'low'}
+              decoding="async"
+            />
+          ) : (
+            getProductInitials(product.productName)
+          )}
+        </div>
+
+        <div className="staff-product-compact-row__info">
+          <strong className="staff-product-compact-row__name">{product.productName}</strong>
+          <div className="staff-product-compact-row__meta">
+            {committedCount === 0 && effectiveCount > 0 ? (
+              <span className="staff-product-compact-row__new-badge">Mới thêm</span>
+            ) : null}
+            {product.variants.length > 1 ? (
+              <span className="staff-product-compact-row__variant-badge">
+                {product.variants.length} phiên bản
+              </span>
+            ) : product.unitName ? (
+              <span className="staff-product-compact-row__unit">{product.unitName}</span>
+            ) : null}
+          </div>
+          <b className="staff-product-compact-row__price">
+            {minPrice === null
+              ? 'Nhập giá'
+              : minPrice === maxPrice
+                ? `${formatMoney(minPrice)}${product.productType === 'WEIGHT' ? `/${getWeightUnit(product.unitName)}` : ''}`
+                : `Từ ${formatMoney(minPrice)}${product.productType === 'WEIGHT' ? `/${getWeightUnit(product.unitName)}` : ''}`}
+          </b>
+        </div>
+      </button>
+      <div className="staff-product-compact-row__action">
+        {effectiveCount > 0 &&
+        product.productType === 'QUANTITY' &&
+        product.variants.length === 1 ? (
+          <div className="staff-product-compact-stepper" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="staff-product-compact-stepper__btn minus"
+              onClick={(e) => {
+                e.stopPropagation();
+                const variant = product.variants[0];
+                if (variant) onDecrement(product, variant);
+              }}
+              aria-label={`Giảm ${product.productName}`}
+            >
+              −
+            </button>
+            <span key={effectiveCount} className="staff-product-compact-stepper__count">
+              {formatDecimal(effectiveCount)}
+            </span>
+            <button
+              type="button"
+              className="staff-product-compact-stepper__btn plus"
+              onClick={(e) => {
+                e.stopPropagation();
+                onChoose(product, e);
+              }}
+              aria-label={`Tăng ${product.productName}`}
+            >
+              +
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="staff-product-compact-add-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              onChoose(product, e);
+            }}
+            aria-label={`Thêm ${product.productName}`}
+          >
+            <PlusOutlined />
+          </button>
+        )}
+      </div>
+    </MobileProductRow>
+  );
+});
+
 const getDefaultCartWidth = () => {
   if (typeof window === 'undefined') return 560;
   return Math.max(420, Math.min(window.innerWidth - 380, Math.round(window.innerWidth * 0.4)));
@@ -4511,13 +4689,41 @@ function OrderEditor({
   const [isDesktopPayment, setIsDesktopPayment] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1200 : false,
   );
-  const [mobileView, setMobileView] = useState<'CART' | 'PRODUCTS'>('CART');
+  const isQuickOrderMode = useMemo(() => {
+    return (
+      searchParams.get('view') === 'products' ||
+      searchParams.get('quick') === '1' ||
+      searchParams.get('quickOrder') === '1' ||
+      (location.state as { initialMobileView?: 'CART' | 'PRODUCTS' } | null)?.initialMobileView ===
+        'PRODUCTS'
+    );
+  }, [location.state, searchParams]);
+
+  const [mobileView, setMobileView] = useState<'CART' | 'PRODUCTS'>(() =>
+    isQuickOrderMode ? 'PRODUCTS' : 'CART',
+  );
+
+  useEffect(() => {
+    if (isQuickOrderMode) {
+      setMobileView('PRODUCTS');
+    }
+  }, [isQuickOrderMode, orderId, location.key]);
+
   useEffect(() => {
     if (mobileView === 'PRODUCTS') {
       finishPosInteraction('product-picker', 'TAP_TO_SHELL', 'PRODUCT_PICKER');
     }
   }, [mobileView]);
   const cartIconRef = useRef<HTMLButtonElement>(null);
+  const mobilePaymentActionRef = useRef<HTMLDivElement>(null);
+  const mobilePaymentMorphArmedRef = useRef(false);
+  const mobilePaymentMorphInFlightRef = useRef(false);
+  const [mobilePaymentMorph, setMobilePaymentMorph] = useState<{
+    targetOrderId: string;
+    replace: boolean;
+    source: { top: number; left: number; width: number; height: number };
+    viewport: { width: number; height: number };
+  } | null>(null);
   const mobileOrderViewRef = useRef<HTMLDivElement>(null);
   const mobilePullDistanceRef = useRef(0);
   const mobilePullRefreshingRef = useRef(false);
@@ -4526,6 +4732,7 @@ function OrderEditor({
   const [mobilePullRefreshing, setMobilePullRefreshing] = useState(false);
   const autoResumePaymentInFlightRef = useRef(false);
   const restoredDraftOrderRef = useRef<string | null>(null);
+  const draftRestoreModalRef = useRef<ReturnType<typeof Modal.confirm> | null>(null);
   const draftBaseVersionRef = useRef<number | null>(null);
   const committedQuantitiesRef = useRef<Record<string, number>>({});
   const committedOrderVersionRef = useRef<number | null>(null);
@@ -4605,6 +4812,8 @@ function OrderEditor({
   const hasPendingSavedItemChanges = () => updatedItemsPayload().length > 0;
 
   const clearOrderDraft = () => {
+    draftRestoreModalRef.current?.destroy();
+    draftRestoreModalRef.current = null;
     setDraftLines([]);
     setModifiedItemQuantities({});
     setModifiedItemDetails({});
@@ -4704,9 +4913,53 @@ function OrderEditor({
       );
       return;
     }
-    navigate(canonicalPaymentPath(targetOrderId, false), {
-      replace: leavingNewOrder || replace,
+    const shouldReplace = leavingNewOrder || replace;
+    const paymentActionRect = mobilePaymentActionRef.current?.getBoundingClientRect();
+    if (
+      isMobile &&
+      mobilePaymentMorphArmedRef.current &&
+      !mobilePaymentMorphInFlightRef.current &&
+      !prefersReducedMotion() &&
+      paymentActionRect &&
+      paymentActionRect.width > 0 &&
+      paymentActionRect.height > 0
+    ) {
+      mobilePaymentMorphArmedRef.current = false;
+      mobilePaymentMorphInFlightRef.current = true;
+      setMobilePaymentMorph({
+        targetOrderId,
+        replace: shouldReplace,
+        source: {
+          top: paymentActionRect.top,
+          left: paymentActionRect.left,
+          width: paymentActionRect.width,
+          height: paymentActionRect.height,
+        },
+        viewport: {
+          width: document.documentElement.clientWidth,
+          height: window.innerHeight,
+        },
+      });
+      return;
+    }
+    mobilePaymentMorphArmedRef.current = false;
+    navigate(canonicalPaymentPath(targetOrderId, false), { replace: shouldReplace });
+  };
+
+  const finishMobilePaymentMorph = () => {
+    if (!mobilePaymentMorph) return;
+    const completedMorph = mobilePaymentMorph;
+    window.requestAnimationFrame(() => {
+      navigate(canonicalPaymentPath(completedMorph.targetOrderId, false), {
+        replace: completedMorph.replace,
+        state: { mobilePaymentMorph: true },
+      });
     });
+  };
+
+  const openMobileProductPicker = () => {
+    startPosInteraction('product-picker');
+    setMobileView('PRODUCTS');
   };
 
   useEffect(() => {
@@ -4798,6 +5051,11 @@ function OrderEditor({
       projection: 'editor',
     }),
   );
+  useClosedOrderExit({
+    orderId: isNew ? undefined : orderId,
+    order: quote.data?.order,
+    onExit: clearOrderDraft,
+  });
   const [verifiedQuoteOrderId, setVerifiedQuoteOrderId] = useState<string | null>(null);
   useEffect(() => {
     if (
@@ -4916,7 +5174,14 @@ function OrderEditor({
   }, [modifiedItemQuantities, quote.data]);
 
   useEffect(() => {
-    if (isNew || !orderId || !quote.data || restoredDraftOrderRef.current === orderId) return;
+    if (
+      isNew ||
+      !orderId ||
+      !quote.data ||
+      closedOrderExit(orderId, quote.data.order) ||
+      restoredDraftOrderRef.current === orderId
+    )
+      return;
     restoredDraftOrderRef.current = orderId;
     try {
       const raw = localStorage.getItem(`propos:order-draft:${orderId}`);
@@ -4932,7 +5197,7 @@ function OrderEditor({
         Object.keys(saved.modifiedItemQuantities ?? {}).length > 0 ||
         Object.keys(saved.modifiedItemDetails ?? {}).length > 0;
       if (!hasDraft) return;
-      Modal.confirm({
+      draftRestoreModalRef.current = Modal.confirm({
         title: 'Khôi phục thay đổi chưa lưu?',
         content:
           saved.baseVersion === quote.data.order.version
@@ -4954,7 +5219,13 @@ function OrderEditor({
   }, [isNew, orderId, quote.data]);
 
   useEffect(() => {
-    if (isNew || !orderId || !quote.data || restoredDraftOrderRef.current !== orderId) {
+    if (
+      isNew ||
+      !orderId ||
+      !quote.data ||
+      closedOrderExit(orderId, quote.data.order) ||
+      restoredDraftOrderRef.current !== orderId
+    ) {
       return;
     }
     const hasItemDraft =
@@ -5142,14 +5413,30 @@ function OrderEditor({
     }));
   }, [catalog.data]);
 
-  const normalizedCatalogSearch = normalizeCategoryName(catalogSearch);
-  const visibleCatalog = (catalog.data ?? []).filter((product) => {
-    const haystack = normalizeCategoryName(
-      `${product.productName} ${product.variants.map((variant) => variant.name).join(' ')}`,
-    );
-    const matchesSearch = haystack.includes(normalizedCatalogSearch);
-    return matchesSearch && (selectedCategory === 'ALL' || product.categoryId === selectedCategory);
-  });
+  // Typing stays responsive: the input renders immediately, the (heavier) list filter follows.
+  const deferredCatalogSearch = useDeferredValue(catalogSearch);
+  const catalogSearchIndex = useMemo(
+    () =>
+      new Map(
+        (catalog.data ?? []).map((product) => [
+          product.productId,
+          normalizeCategoryName(
+            `${product.productName} ${product.variants.map((variant) => variant.name).join(' ')}`,
+          ),
+        ]),
+      ),
+    [catalog.data],
+  );
+  const visibleCatalog = useMemo(() => {
+    const normalizedCatalogSearch = normalizeCategoryName(deferredCatalogSearch);
+    return (catalog.data ?? []).filter((product) => {
+      const haystack = catalogSearchIndex.get(product.productId) ?? '';
+      const matchesSearch = haystack.includes(normalizedCatalogSearch);
+      return (
+        matchesSearch && (selectedCategory === 'ALL' || product.categoryId === selectedCategory)
+      );
+    });
+  }, [catalog.data, catalogSearchIndex, deferredCatalogSearch, selectedCategory]);
   const visibleCatalogGroups = useMemo(() => {
     const groups: Array<{
       categoryId: string | null;
@@ -5290,6 +5577,32 @@ function OrderEditor({
       .reduce((sum, line) => sum + line.quantityMilli, 0);
     return savedQuantity + draftQuantity;
   };
+
+  const pickerQuantityIndex = useMemo(() => {
+    const effectiveMilliByVariant = new Map<string, number>();
+    const committedCountByProduct = new Map<string, number>();
+    for (const item of quote.data?.items ?? []) {
+      if (item.promotionGift) continue;
+      const key = `${item.productId}\u0000${item.variantId}`;
+      effectiveMilliByVariant.set(
+        key,
+        (effectiveMilliByVariant.get(key) ?? 0) +
+          (modifiedItemQuantities[item.id] ?? item.quantityMilli),
+      );
+      committedCountByProduct.set(
+        item.productId,
+        (committedCountByProduct.get(item.productId) ?? 0) + item.quantityMilli / 1000,
+      );
+    }
+    for (const line of draftLines) {
+      const key = `${line.product.productId}\u0000${line.variant.id}`;
+      effectiveMilliByVariant.set(
+        key,
+        (effectiveMilliByVariant.get(key) ?? 0) + line.quantityMilli,
+      );
+    }
+    return { effectiveMilliByVariant, committedCountByProduct };
+  }, [draftLines, modifiedItemQuantities, quote.data?.items]);
 
   const decrementVariant = (product: CatalogProduct, variant: CatalogVariant) => {
     const draft = draftLines.findLast(
@@ -5500,6 +5813,8 @@ function OrderEditor({
     }
     chooseVariant(product, variant);
   };
+  const stableChooseProduct = useStableCallback(chooseProduct);
+  const stableDecrementVariant = useStableCallback(decrementVariant);
 
   const triggerFlyAnimation = (
     e: React.MouseEvent | HTMLElement,
@@ -6891,6 +7206,28 @@ function OrderEditor({
   ]);
   const emphasizeSaveButton =
     !saving && (isNew ? orderType === 'DINE_IN' || draftLines.length > 0 : hasUnsavedChanges);
+  const canViewProvisionalBill = Boolean(quote.data);
+  const canSaveOrder = isNew ? orderType === 'DINE_IN' || draftLines.length > 0 : hasUnsavedChanges;
+  // Checkout eligibility is intentionally based on the order state/content, not its total.
+  // A fully discounted or zero-priced order still needs to be completed through checkout.
+  const canCheckoutOrder = isNew
+    ? orderType === 'DINE_IN' || draftLines.length > 0
+    : Boolean(quote.data);
+  const showMobileSaveAction = canSaveOrder || saving;
+  const showMobilePayAction = canCheckoutOrder || saving || stoppingTime;
+  const mobileActionMotion = prefersReducedMotion()
+    ? {
+        initial: false as const,
+        animate: { opacity: 1 },
+        exit: { opacity: 0 },
+        transition: { duration: 0 },
+      }
+    : {
+        initial: { opacity: 0, y: 8, scale: 0.96 },
+        animate: { opacity: 1, y: 0, scale: 1 },
+        exit: { opacity: 0, y: 6, scale: 0.96 },
+        transition: { type: 'spring' as const, stiffness: 440, damping: 34, mass: 0.7 },
+      };
 
   // 1. Tiền hàng (mặt hàng số lượng và trọng lượng)
   const regularProductGross = allCurrentItems
@@ -6899,6 +7236,7 @@ function OrderEditor({
   const regularProductCount = allCurrentItems.filter((item) => !item.promotionGift).length;
 
   const displayedTotal = Math.max(0, combinedSubtotal - totalDiscount);
+  const isNewOrderTotalPending = isNew && regularProductCount === 0 && totalTimeGross === 0;
   const liveElapsedSeconds = quote.data?.time
     ? quote.data.time.elapsedSeconds +
       (quote.data.time.status === 'RUNNING' && !quote.data.time.endedAtMs
@@ -7175,13 +7513,31 @@ function OrderEditor({
                 type="button"
                 className="staff-product-picker-mobile__close-btn"
                 onClick={() => {
+                  if (isNew && draftLines.length === 0 && isQuickOrderMode) {
+                    navigate('/pos/areas');
+                    return;
+                  }
                   setMobileView('CART');
+                  if (searchParams.get('view') === 'products') {
+                    const nextParams = new URLSearchParams(searchParams);
+                    nextParams.delete('view');
+                    setSearchParams(nextParams, { replace: true });
+                  }
                 }}
-                aria-label="Thoát chọn món"
+                aria-label={
+                  isNew && draftLines.length === 0 && isQuickOrderMode
+                    ? 'Quay lại danh sách bàn'
+                    : 'Thoát chọn món'
+                }
               >
                 <CloseOutlined />
               </button>
-              <div className="staff-product-picker-mobile__title">{mobileHeaderTitle}</div>
+              <div className="staff-product-picker-mobile__heading">
+                <span className="staff-product-picker-mobile__eyebrow">
+                  {isQuickOrderMode ? '⚡ Gọi món nhanh' : 'Thêm món'}
+                </span>
+                <div className="staff-product-picker-mobile__title">{mobileHeaderTitle}</div>
+              </div>
               <div className="staff-product-picker-mobile__header-actions">
                 {canQuickCreateProduct || canManageCatalog ? (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -7218,7 +7574,9 @@ function OrderEditor({
                 size="middle"
                 allowClear
                 prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
-                placeholder="Tìm kiếm mặt hàng..."
+                className="staff-product-picker-search-input"
+                aria-label="Tìm món"
+                placeholder="Tìm tên món..."
                 value={catalogSearch}
                 onChange={(e) => setCatalogSearch(e.target.value)}
               />
@@ -7276,134 +7634,27 @@ function OrderEditor({
               ) : (
                 <div className="staff-product-compact-list">
                   {visibleCatalog.map((product, index) => {
-                    const prices = product.variants
-                      .map((v) => v.salePriceVnd)
-                      .filter((p): p is number => p !== null);
-                    const minPrice = prices.length > 0 ? Math.min(...prices) : null;
-                    const maxPrice = prices.length > 0 ? Math.max(...prices) : null;
                     const effectiveCount = product.variants.reduce(
                       (sum, variant) =>
-                        sum + effectiveVariantQuantityMilli(product.productId, variant.id) / 1000,
+                        sum +
+                        (pickerQuantityIndex.effectiveMilliByVariant.get(
+                          `${product.productId}\u0000${variant.id}`,
+                        ) ?? 0) /
+                          1000,
                       0,
                     );
-                    const committedCount = (quote.data?.items ?? [])
-                      .filter((item) => !item.promotionGift && item.productId === product.productId)
-                      .reduce((sum, item) => sum + item.quantityMilli / 1000, 0);
-
                     return (
-                      <div
+                      <MobilePickerProductItem
                         key={product.productId}
-                        className={`staff-product-compact-row ${effectiveCount > 0 ? 'is-selected' : ''}`}
-                        onClick={(e) => chooseProduct(product, e)}
-                      >
-                        <div
-                          className={`staff-product-compact-row__visual ${product.avatarType === 'IMAGE' && product.mediaId ? 'has-image' : 'has-color'}`}
-                          style={{
-                            background:
-                              product.avatarType === 'IMAGE' && product.mediaId
-                                ? undefined
-                                : product.avatarColor || '#0975f7',
-                          }}
-                        >
-                          {product.isPopular ? (
-                            <span
-                              className="staff-product-compact-row__hot-icon"
-                              title="Bán chạy gần đây"
-                              aria-label="Bán chạy gần đây"
-                            >
-                              <FireFilled aria-hidden="true" />
-                            </span>
-                          ) : null}
-                          {product.avatarType === 'IMAGE' && product.mediaId ? (
-                            <img
-                              src={`/api/v1/media/${product.mediaId}`}
-                              alt=""
-                              loading={index < 12 ? 'eager' : 'lazy'}
-                              fetchPriority={index < 12 ? 'high' : 'low'}
-                              decoding="async"
-                            />
-                          ) : (
-                            getProductInitials(product.productName)
-                          )}
-                        </div>
-
-                        <div className="staff-product-compact-row__info">
-                          <strong className="staff-product-compact-row__name">
-                            {product.productName}
-                          </strong>
-                          <div className="staff-product-compact-row__meta">
-                            {committedCount === 0 && effectiveCount > 0 ? (
-                              <span className="staff-product-compact-row__new-badge">New</span>
-                            ) : null}
-                            {product.variants.length > 1 ? (
-                              <span className="staff-product-compact-row__variant-badge">
-                                {product.variants.length} phiên bản
-                              </span>
-                            ) : product.unitName ? (
-                              <span className="staff-product-compact-row__unit">
-                                {product.unitName}
-                              </span>
-                            ) : null}
-                          </div>
-                          <b className="staff-product-compact-row__price">
-                            {minPrice === null
-                              ? 'Nhập giá'
-                              : minPrice === maxPrice
-                                ? `${formatMoney(minPrice)}${product.productType === 'WEIGHT' ? `/${getWeightUnit(product.unitName)}` : ''}`
-                                : `Từ ${formatMoney(minPrice)}${product.productType === 'WEIGHT' ? `/${getWeightUnit(product.unitName)}` : ''}`}
-                          </b>
-                        </div>
-
-                        <div className="staff-product-compact-row__action">
-                          {effectiveCount > 0 &&
-                          product.productType === 'QUANTITY' &&
-                          product.variants.length === 1 ? (
-                            <div
-                              className="staff-product-compact-stepper"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                type="button"
-                                className="staff-product-compact-stepper__btn minus"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  const variant = product.variants[0];
-                                  if (variant) decrementVariant(product, variant);
-                                }}
-                                aria-label="Giảm"
-                              >
-                                −
-                              </button>
-                              <span className="staff-product-compact-stepper__count">
-                                {formatDecimal(effectiveCount)}
-                              </span>
-                              <button
-                                type="button"
-                                className="staff-product-compact-stepper__btn plus"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  chooseProduct(product, e);
-                                }}
-                                aria-label="Tăng"
-                              >
-                                +
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              className="staff-product-compact-add-btn"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                chooseProduct(product, e);
-                              }}
-                              aria-label={`Thêm ${product.productName}`}
-                            >
-                              <PlusOutlined />
-                            </button>
-                          )}
-                        </div>
-                      </div>
+                        product={product}
+                        isPriority={index < 12}
+                        effectiveCount={effectiveCount}
+                        committedCount={
+                          pickerQuantityIndex.committedCountByProduct.get(product.productId) ?? 0
+                        }
+                        onChoose={stableChooseProduct}
+                        onDecrement={stableDecrementVariant}
+                      />
                     );
                   })}
                 </div>
@@ -7416,12 +7667,25 @@ function OrderEditor({
                 type="button"
                 className="staff-product-picker-mobile__cart-btn"
                 ref={cartIconRef}
-                onClick={() => setMobileView('CART')}
+                onClick={() => {
+                  setMobileView('CART');
+                  if (searchParams.get('view') === 'products') {
+                    const nextParams = new URLSearchParams(searchParams);
+                    nextParams.delete('view');
+                    setSearchParams(nextParams, { replace: true });
+                  }
+                }}
                 aria-label="Xem đơn"
               >
                 <ShoppingCartOutlined />
                 <span className="staff-product-picker-mobile__cart-label">Xem đơn</span>
-                <span className="staff-product-picker-mobile__cart-count">
+                <span
+                  key={pendingChangeRows.reduce(
+                    (sum, change) => sum + change.deltaQuantityMilli,
+                    0,
+                  )}
+                  className="staff-product-picker-mobile__cart-count"
+                >
                   {pendingChangeRows.length}
                 </span>
               </button>
@@ -7769,7 +8033,7 @@ function OrderEditor({
                           <span className="staff-order-mobile-item__name">
                             <span>Giờ</span>
                           </span>
-                          <span className="staff-order-mobile-item__price">0 đ</span>
+                          <span className="staff-order-mobile-item__price">—</span>
                         </div>
                         <div className="staff-order-mobile-item__time-sub">
                           <div>Từ: --:--:--</div>
@@ -7802,6 +8066,13 @@ function OrderEditor({
                     {committedDisplayItems.map((item) => {
                       const isDraftLine = draftLines.some((l) => l.id === item.id);
                       const catalogProd = catalog.data?.find((p) => p.productId === item.productId);
+                      const catalogVariant = catalogProd?.variants.find(
+                        (v) => v.id === item.variantId,
+                      );
+                      const effectiveMediaId =
+                        catalogVariant?.mediaId ||
+                        (item as any).mediaId ||
+                        (catalogProd?.avatarType === 'IMAGE' ? catalogProd.mediaId : null);
 
                       const openItemEdit = () => {
                         if (item.promotionGift) return;
@@ -7853,17 +8124,16 @@ function OrderEditor({
                           >
                             {/* Left: Thumbnail image */}
                             <div
-                              className={`staff-order-mobile-card-row__visual ${catalogProd?.avatarType === 'IMAGE' && catalogProd.mediaId ? 'has-image' : 'has-color'}`}
+                              className={`staff-order-mobile-card-row__visual ${effectiveMediaId ? 'has-image' : 'has-color'}`}
                               style={{
-                                background:
-                                  catalogProd?.avatarType === 'IMAGE' && catalogProd.mediaId
-                                    ? undefined
-                                    : catalogProd?.avatarColor || '#0975f7',
+                                background: effectiveMediaId
+                                  ? undefined
+                                  : catalogProd?.avatarColor || '#0975f7',
                               }}
                             >
-                              {catalogProd?.avatarType === 'IMAGE' && catalogProd.mediaId ? (
+                              {effectiveMediaId ? (
                                 <img
-                                  src={`/api/v1/media/${catalogProd.mediaId}`}
+                                  src={`/api/v1/media/${effectiveMediaId}`}
                                   alt=""
                                   loading="lazy"
                                 />
@@ -8000,7 +8270,9 @@ function OrderEditor({
                 <div className="staff-order-mobile-summary__title">Tổng tiền</div>
                 <div className="staff-order-mobile-summary__row">
                   <span>Tổng tiền hàng ({regularProductCount} món)</span>
-                  <span>{formatMoney(regularProductGross)}</span>
+                  <span>
+                    {isNew && regularProductCount === 0 ? '—' : formatMoney(regularProductGross)}
+                  </span>
                 </div>
                 {totalTimeGross > 0 && (
                   <div className="staff-order-mobile-summary__row">
@@ -8024,7 +8296,11 @@ function OrderEditor({
                     Khuyến mãi <EditOutlined />
                   </span>
                   <span className="staff-cart-discount-amount">
-                    {totalDiscount > 0 ? `-${formatMoney(totalDiscount)}` : '0đ'}
+                    {totalDiscount > 0
+                      ? `-${formatMoney(totalDiscount)}`
+                      : isNew
+                        ? 'Chưa áp dụng'
+                        : '0đ'}
                   </span>
                 </div>
                 {appliedPromotions.length > 0 ? (
@@ -8045,23 +8321,18 @@ function OrderEditor({
                 <div className="staff-order-mobile-divider" />
                 <div className="staff-order-mobile-summary__total-row">
                   <strong>Tổng tiền</strong>
-                  <strong>{formatMoney(displayedTotal)}</strong>
+                  <strong>{isNewOrderTotalPending ? '—' : formatMoney(displayedTotal)}</strong>
                 </div>
               </div>
             </motion.div>
 
             {/* Keep this fixed button outside transformed motion containers to prevent jumps. */}
-            <button
-              type="button"
-              className="staff-order-mobile-fab"
-              onClick={() => {
-                startPosInteraction('product-picker');
-                setMobileView('PRODUCTS');
-              }}
-            >
-              <PlusOutlined />
-              <span>Thêm món</span>
-            </button>
+            <MobileAddDishTab
+              viewRef={mobileOrderViewRef}
+              empty={regularProductCount === 0}
+              disabled={saving || stoppingTime || Boolean(mobilePaymentMorph)}
+              onClick={openMobileProductPicker}
+            />
 
             {/* Sticky Bottom Billing Summary & Actions */}
             <div className="staff-order-mobile-footer">
@@ -8072,83 +8343,130 @@ function OrderEditor({
                 </div>
               </div>
 
-              <div className="staff-order-mobile-actions staff-order-mobile-actions--grid">
+              <motion.div
+                layout
+                className="staff-order-mobile-actions"
+                data-has-provisional={canViewProvisionalBill}
+                data-has-secondary={isPaymentPending || showMobileSaveAction}
+              >
                 {isPaymentPending ? (
-                  <>
-                    <button
-                      type="button"
-                      className="staff-order-mobile-btn staff-order-mobile-btn--provisional"
-                      onClick={() => {
-                        if (quote.data) setProvisionalBillOpen(true);
-                        else messageApi.info('Vui lòng lưu đơn trước khi xem tạm tính.');
-                      }}
-                      title="Xem tạm tính"
+                  <AnimatePresence initial={false} mode="popLayout">
+                    {canViewProvisionalBill ? (
+                      <motion.div
+                        key="provisional"
+                        layout
+                        className="staff-order-mobile-action-slot staff-order-mobile-action-slot--provisional"
+                        {...mobileActionMotion}
+                      >
+                        <button
+                          type="button"
+                          className="staff-order-mobile-btn staff-order-mobile-btn--provisional"
+                          onClick={() => setProvisionalBillOpen(true)}
+                          title="Xem tạm tính"
+                        >
+                          <PrinterOutlined className="staff-order-mobile-btn__icon" />
+                          <span className="staff-order-mobile-btn__label">Tạm tính</span>
+                        </button>
+                      </motion.div>
+                    ) : null}
+                    <motion.div
+                      key="resume"
+                      layout
+                      className="staff-order-mobile-action-slot staff-order-mobile-action-slot--save"
+                      {...mobileActionMotion}
                     >
-                      <PrinterOutlined className="staff-order-mobile-btn__icon" />
-                      <span className="staff-order-mobile-btn__label">Tạm tính</span>
-                    </button>
-                    <Button
-                      size="large"
-                      icon={<PlayCircleOutlined />}
-                      loading={resuming}
-                      onClick={() => setResumeModalOpen(true)}
-                      className={`staff-order-mobile-btn staff-order-mobile-btn--save${emphasizeSaveButton ? ' is-attention' : ''}`}
+                      <Button
+                        size="large"
+                        icon={<PlayCircleOutlined />}
+                        loading={resuming}
+                        onClick={() => setResumeModalOpen(true)}
+                        className={`staff-order-mobile-btn staff-order-mobile-btn--save${emphasizeSaveButton ? ' is-attention' : ''}`}
+                      >
+                        Tiếp tục chơi
+                      </Button>
+                    </motion.div>
+                    <motion.div
+                      key="pay"
+                      ref={mobilePaymentActionRef}
+                      layout
+                      className="staff-order-mobile-action-slot staff-order-mobile-action-slot--pay"
+                      {...mobileActionMotion}
                     >
-                      Tiếp tục chơi
-                    </Button>
-                    <Button
-                      type="primary"
-                      size="large"
-                      onClick={() => navigateToPayment(quote.data!.order.id)}
-                      className="staff-order-mobile-btn staff-order-mobile-btn--pay"
-                    >
-                      Thanh toán
-                    </Button>
-                  </>
+                      <Button
+                        type="primary"
+                        size="large"
+                        onClick={() => {
+                          mobilePaymentMorphArmedRef.current = true;
+                          navigateToPayment(quote.data!.order.id);
+                        }}
+                        className="staff-order-mobile-btn staff-order-mobile-btn--pay"
+                      >
+                        Thanh toán
+                      </Button>
+                    </motion.div>
+                  </AnimatePresence>
                 ) : (
-                  <>
-                    <button
-                      type="button"
-                      className="staff-order-mobile-btn staff-order-mobile-btn--provisional"
-                      onClick={() => {
-                        if (quote.data) setProvisionalBillOpen(true);
-                        else messageApi.info('Vui lòng lưu đơn trước khi xem tạm tính.');
-                      }}
-                      title="Xem tạm tính"
-                    >
-                      <PrinterOutlined className="staff-order-mobile-btn__icon" />
-                      <span className="staff-order-mobile-btn__label">Tạm tính</span>
-                    </button>
-                    <Button
-                      size="large"
-                      disabled={
-                        isNew
-                          ? orderType === 'TAKEAWAY' && draftLines.length === 0
-                          : !hasUnsavedChanges
-                      }
-                      loading={saving}
-                      onClick={isNew ? saveOrder : () => void saveAdditionalItems(false)}
-                      className={`staff-order-mobile-btn staff-order-mobile-btn--save${emphasizeSaveButton ? ' is-attention' : ''}`}
-                    >
-                      Lưu đơn
-                    </Button>
-                    <Button
-                      type="primary"
-                      size="large"
-                      disabled={
-                        isNew
-                          ? orderType === 'TAKEAWAY' && draftLines.length === 0
-                          : displayedItems.length === 0 && !quote.data?.time
-                      }
-                      loading={saving || stoppingTime}
-                      onClick={() => void beginCheckout()}
-                      className="staff-order-mobile-btn staff-order-mobile-btn--pay"
-                    >
-                      Thanh toán
-                    </Button>
-                  </>
+                  <AnimatePresence initial={false} mode="popLayout">
+                    {canViewProvisionalBill ? (
+                      <motion.div
+                        key="provisional"
+                        layout
+                        className="staff-order-mobile-action-slot staff-order-mobile-action-slot--provisional"
+                        {...mobileActionMotion}
+                      >
+                        <button
+                          type="button"
+                          className="staff-order-mobile-btn staff-order-mobile-btn--provisional"
+                          onClick={() => setProvisionalBillOpen(true)}
+                          title="Xem tạm tính"
+                        >
+                          <PrinterOutlined className="staff-order-mobile-btn__icon" />
+                          <span className="staff-order-mobile-btn__label">Tạm tính</span>
+                        </button>
+                      </motion.div>
+                    ) : null}
+                    {showMobileSaveAction ? (
+                      <motion.div
+                        key="save"
+                        layout
+                        className="staff-order-mobile-action-slot staff-order-mobile-action-slot--save"
+                        {...mobileActionMotion}
+                      >
+                        <Button
+                          size="large"
+                          loading={saving}
+                          onClick={isNew ? saveOrder : () => void saveAdditionalItems(false)}
+                          className={`staff-order-mobile-btn staff-order-mobile-btn--save${emphasizeSaveButton ? ' is-attention' : ''}`}
+                        >
+                          Lưu đơn
+                        </Button>
+                      </motion.div>
+                    ) : null}
+                    {showMobilePayAction ? (
+                      <motion.div
+                        key="pay"
+                        ref={mobilePaymentActionRef}
+                        layout
+                        className="staff-order-mobile-action-slot staff-order-mobile-action-slot--pay"
+                        {...mobileActionMotion}
+                      >
+                        <Button
+                          type="primary"
+                          size="large"
+                          loading={saving || stoppingTime}
+                          onClick={() => {
+                            mobilePaymentMorphArmedRef.current = true;
+                            void beginCheckout();
+                          }}
+                          className="staff-order-mobile-btn staff-order-mobile-btn--pay"
+                        >
+                          Thanh toán
+                        </Button>
+                      </motion.div>
+                    ) : null}
+                  </AnimatePresence>
                 )}
-              </div>
+              </motion.div>
             </div>
           </div>
         )
@@ -8331,7 +8649,7 @@ function OrderEditor({
                             key={product.productId}
                             product={product}
                             isPriority={index < 12}
-                            onSelect={chooseProduct}
+                            onSelect={stableChooseProduct}
                           />
                         ))}
                       </div>
@@ -8345,7 +8663,7 @@ function OrderEditor({
                       key={product.productId}
                       product={product}
                       isPriority={index < 12}
-                      onSelect={chooseProduct}
+                      onSelect={stableChooseProduct}
                     />
                   ))}
                 </div>
@@ -8664,88 +8982,121 @@ function OrderEditor({
                           />
                         ) : (
                           <div className="staff-compact-order-list">
-                            {committedDisplayItems.map((item) => (
-                              <SwipeableOrderItemRow
-                                key={item.id}
-                                dataVariantId={item.variantId ?? item.productId}
-                                className={
-                                  recentlyAddedLineKey === (item.variantId ?? item.productId)
-                                    ? 'staff-order-line--just-added'
-                                    : ''
-                                }
-                                locked={Boolean(item.promotionGift)}
-                                onClick={() => {
-                                  if (item.promotionGift) return;
-                                  const isDraftLine = draftLines.some((l) => l.id === item.id);
-                                  setEditingItem({
-                                    source: isDraftLine ? 'DRAFT' : 'SAVED',
-                                    id: item.id,
-                                    productId: item.productId,
-                                    variantId: item.variantId,
-                                    productType: item.productType,
-                                    productName: item.productName,
-                                    variantName: item.variantName,
-                                    unitName: item.unitName,
-                                    unitPriceVnd: item.unitPriceVnd,
-                                    quantityMilli: item.quantityMilli,
-                                    note: item.note ?? '',
-                                    grossLineTotalVnd: item.grossLineTotalVnd,
-                                    discountAmountVnd: item.discountAmountVnd,
-                                    discountType: item.discountType,
-                                    discountInputValue: item.discountInputValue,
-                                    discountReason: item.discountReason,
-                                    netLineTotalVnd: item.netLineTotalVnd,
-                                  });
-                                }}
-                                onDelete={() => {
-                                  if (item.promotionGift) return;
-                                  const isDraftLine = draftLines.some((l) => l.id === item.id);
-                                  if (isNew || isDraftLine) {
-                                    setDraftLines((lines) =>
-                                      lines.filter((line) => line.id !== item.id),
-                                    );
-                                  } else {
-                                    setDeleteItemTarget({
-                                      id: item.id,
-                                      name: item.productName,
-                                      source: 'SAVED',
-                                    });
-                                    setDeleteItemReason('');
-                                    setDeleteItemModalOpen(true);
+                            {committedDisplayItems.map((item) => {
+                              const catalogProd = catalog.data?.find(
+                                (p) => p.productId === item.productId,
+                              );
+                              const catalogVariant = catalogProd?.variants.find(
+                                (v) => v.id === item.variantId,
+                              );
+                              const effectiveMediaId =
+                                catalogVariant?.mediaId ||
+                                (item as any).mediaId ||
+                                (catalogProd?.avatarType === 'IMAGE' ? catalogProd.mediaId : null);
+
+                              return (
+                                <SwipeableOrderItemRow
+                                  key={item.id}
+                                  dataVariantId={item.variantId ?? item.productId}
+                                  className={
+                                    recentlyAddedLineKey === (item.variantId ?? item.productId)
+                                      ? 'staff-order-line--just-added'
+                                      : ''
                                   }
-                                }}
-                              >
-                                <span className="staff-order-quantity">
-                                  {formatItemQuantity(
-                                    item.productType,
-                                    item.quantityMilli,
-                                    item.unitName,
-                                  )}
-                                </span>
-                                <span className="staff-order-item-name">
-                                  <strong>{item.productName}</strong>
-                                  {isCustomVariantName(item.variantName) ? (
-                                    <small>{item.variantName}</small>
-                                  ) : null}
-                                  {item.note ? <small>Ghi chú: {item.note}</small> : null}
-                                  {item.promotionGift ? <Tag color="success">Quà tặng</Tag> : null}
-                                  <ItemDiscountDetail
-                                    amount={item.discountAmountVnd}
-                                    reason={item.discountReason}
-                                    promotionGift={item.promotionGift}
-                                  />
-                                </span>
-                                <div className="staff-order-item-price-col">
-                                  <b>{formatMoney(item.netLineTotalVnd)}</b>
-                                  {item.quantityMilli !== 1000 || item.discountAmountVnd > 0 ? (
-                                    <small className="staff-order-item-unit-price">
-                                      {formatMoney(item.unitPriceVnd)}
-                                      {item.unitName ? `/${item.unitName}` : ''}
-                                    </small>
-                                  ) : null}
-                                </div>
-                              </SwipeableOrderItemRow>
-                            ))}
+                                  locked={Boolean(item.promotionGift)}
+                                  onClick={() => {
+                                    if (item.promotionGift) return;
+                                    const isDraftLine = draftLines.some((l) => l.id === item.id);
+                                    setEditingItem({
+                                      source: isDraftLine ? 'DRAFT' : 'SAVED',
+                                      id: item.id,
+                                      productId: item.productId,
+                                      variantId: item.variantId,
+                                      productType: item.productType,
+                                      productName: item.productName,
+                                      variantName: item.variantName,
+                                      unitName: item.unitName,
+                                      unitPriceVnd: item.unitPriceVnd,
+                                      quantityMilli: item.quantityMilli,
+                                      note: item.note ?? '',
+                                      grossLineTotalVnd: item.grossLineTotalVnd,
+                                      discountAmountVnd: item.discountAmountVnd,
+                                      discountType: item.discountType,
+                                      discountInputValue: item.discountInputValue,
+                                      discountReason: item.discountReason,
+                                      netLineTotalVnd: item.netLineTotalVnd,
+                                    });
+                                  }}
+                                  onDelete={() => {
+                                    if (item.promotionGift) return;
+                                    const isDraftLine = draftLines.some((l) => l.id === item.id);
+                                    if (isNew || isDraftLine) {
+                                      setDraftLines((lines) =>
+                                        lines.filter((line) => line.id !== item.id),
+                                      );
+                                    } else {
+                                      setDeleteItemTarget({
+                                        id: item.id,
+                                        name: item.productName,
+                                        source: 'SAVED',
+                                      });
+                                      setDeleteItemReason('');
+                                      setDeleteItemModalOpen(true);
+                                    }
+                                  }}
+                                >
+                                  <div
+                                    className={`staff-compact-order-thumb ${effectiveMediaId ? 'has-image' : 'has-color'}`}
+                                    style={{
+                                      background: effectiveMediaId
+                                        ? undefined
+                                        : catalogProd?.avatarColor || '#0975f7',
+                                    }}
+                                  >
+                                    {effectiveMediaId ? (
+                                      <img
+                                        src={`/api/v1/media/${effectiveMediaId}`}
+                                        alt=""
+                                        loading="lazy"
+                                      />
+                                    ) : (
+                                      getProductInitials(item.productName)
+                                    )}
+                                  </div>
+                                  <span className="staff-order-quantity">
+                                    {formatItemQuantity(
+                                      item.productType,
+                                      item.quantityMilli,
+                                      item.unitName,
+                                    )}
+                                  </span>
+                                  <span className="staff-order-item-name">
+                                    <strong>{item.productName}</strong>
+                                    {isCustomVariantName(item.variantName) ? (
+                                      <small>{item.variantName}</small>
+                                    ) : null}
+                                    {item.note ? <small>Ghi chú: {item.note}</small> : null}
+                                    {item.promotionGift ? (
+                                      <Tag color="success">Quà tặng</Tag>
+                                    ) : null}
+                                    <ItemDiscountDetail
+                                      amount={item.discountAmountVnd}
+                                      reason={item.discountReason}
+                                      promotionGift={item.promotionGift}
+                                    />
+                                  </span>
+                                  <div className="staff-order-item-price-col">
+                                    <b>{formatMoney(item.netLineTotalVnd)}</b>
+                                    {item.quantityMilli !== 1000 || item.discountAmountVnd > 0 ? (
+                                      <small className="staff-order-item-unit-price">
+                                        {formatMoney(item.unitPriceVnd)}
+                                        {item.unitName ? `/${item.unitName}` : ''}
+                                      </small>
+                                    ) : null}
+                                  </div>
+                                </SwipeableOrderItemRow>
+                              );
+                            })}
                           </div>
                         )}
                       </>
@@ -9026,74 +9377,263 @@ function OrderEditor({
       )}
       <Modal
         open={Boolean(variantProduct)}
-        title={`Chọn phiên bản · ${variantProduct?.productName ?? ''}`}
-        width={480}
+        title={null}
         footer={null}
+        closeIcon={null}
+        centered
+        width={420}
+        wrapClassName="staff-variant-modal-wrap"
+        className="staff-variant-modal"
         onCancel={() => setVariantProduct(null)}
       >
-        <div className="staff-variant-picker">
-          {variantProduct?.variants.map((variant) => {
-            const quantityMilli = effectiveVariantQuantityMilli(
-              variantProduct.productId,
-              variant.id,
-            );
-            const wasCommitted = (quote.data?.items ?? []).some(
-              (item) =>
-                !item.promotionGift &&
-                item.productId === variantProduct.productId &&
-                item.variantId === variant.id,
-            );
-            return (
-              <div className="staff-variant-picker__row" key={variant.id}>
-                <button
-                  type="button"
-                  className="staff-variant-picker__info"
-                  onClick={(event) => incrementVariantFromPicker(variantProduct, variant, event)}
-                >
-                  <span>
-                    {variant.name}
-                    {!wasCommitted && quantityMilli > 0 ? (
-                      <small className="staff-variant-picker__new">New</small>
-                    ) : null}
-                  </span>
-                  <b>
-                    {variant.salePriceVnd === null
-                      ? 'Nhập giá'
-                      : `${formatMoney(variant.salePriceVnd)}${variantProduct.productType === 'WEIGHT' ? `/${getWeightUnit(variantProduct.unitName)}` : ''}`}
-                  </b>
-                </button>
-                {variantProduct.productType === 'QUANTITY' ? (
-                  <div className="staff-variant-stepper">
+        {variantProduct
+          ? (() => {
+              const totalVariantCount = variantProduct.variants.reduce((sum, v) => {
+                return sum + effectiveVariantQuantityMilli(variantProduct.productId, v.id) / 1000;
+              }, 0);
+              const totalVariantPrice = variantProduct.variants.reduce((sum, v) => {
+                const qty = effectiveVariantQuantityMilli(variantProduct.productId, v.id) / 1000;
+                return sum + (v.salePriceVnd ? qty * v.salePriceVnd : 0);
+              }, 0);
+
+              return (
+                <div className="staff-variant-modal__content">
+                  <div className="staff-variant-modal__header">
+                    <div className="staff-variant-modal__product-header">
+                      {!isMobile ? (
+                        <div
+                          className={`staff-variant-modal__product-visual ${variantProduct.avatarType === 'IMAGE' && variantProduct.mediaId ? 'has-image' : 'has-color'}`}
+                          style={{
+                            background:
+                              variantProduct.avatarType === 'IMAGE' && variantProduct.mediaId
+                                ? undefined
+                                : variantProduct.avatarColor || '#0975f7',
+                          }}
+                        >
+                          {variantProduct.isPopular ? (
+                            <span
+                              className="staff-product-compact-row__hot-icon"
+                              title="Bán chạy gần đây"
+                              aria-label="Bán chạy gần đây"
+                            >
+                              <FireFilled aria-hidden="true" />
+                            </span>
+                          ) : null}
+                          {variantProduct.avatarType === 'IMAGE' && variantProduct.mediaId ? (
+                            <img
+                              src={`/api/v1/media/${variantProduct.mediaId}`}
+                              alt=""
+                              loading="eager"
+                              decoding="async"
+                            />
+                          ) : (
+                            getProductInitials(variantProduct.productName)
+                          )}
+                        </div>
+                      ) : null}
+
+                      <div className="staff-variant-modal__title-group">
+                        <h3 className="staff-variant-modal__product-name">
+                          {variantProduct.productName}
+                        </h3>
+                        <div className="staff-variant-modal__eyebrow">
+                          <span className="staff-variant-modal__eyebrow-tag">Chọn phiên bản</span>
+                          <span className="staff-variant-modal__count-dot">·</span>
+                          <span className="staff-variant-modal__count-tag">
+                            {variantProduct.variants.length} phiên bản
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
                     <button
                       type="button"
-                      className="staff-variant-stepper__btn"
-                      disabled={quantityMilli <= 0}
-                      onClick={() => decrementVariant(variantProduct, variant)}
+                      className="staff-variant-modal__close-btn"
+                      onClick={() => setVariantProduct(null)}
+                      aria-label="Đóng popup chọn phiên bản"
                     >
-                      −
-                    </button>
-                    <span className="staff-variant-stepper__count">
-                      {formatDecimal(quantityMilli / 1000)}
-                    </span>
-                    <button
-                      type="button"
-                      className="staff-variant-stepper__btn"
-                      onClick={(event) =>
-                        incrementVariantFromPicker(variantProduct, variant, event)
-                      }
-                    >
-                      +
+                      <CloseOutlined />
                     </button>
                   </div>
-                ) : (
-                  <Button onClick={(event) => chooseVariant(variantProduct, variant, event)}>
-                    Chọn
-                  </Button>
-                )}
-              </div>
-            );
-          })}
-        </div>
+
+                  <div className="staff-variant-modal__body">
+                    {variantProduct.variants.map((variant) => {
+                      const quantityMilli = effectiveVariantQuantityMilli(
+                        variantProduct.productId,
+                        variant.id,
+                      );
+                      const effectiveCount = quantityMilli / 1000;
+                      const wasCommitted = (quote.data?.items ?? []).some(
+                        (item) =>
+                          !item.promotionGift &&
+                          item.productId === variantProduct.productId &&
+                          item.variantId === variant.id,
+                      );
+                      const isWeight = variantProduct.productType === 'WEIGHT';
+                      const isPromptPrice =
+                        variant.promptPrice === 1 || variant.salePriceVnd === null;
+                      const effectiveVariantMediaId =
+                        variant.mediaId ||
+                        (!isMobile && variantProduct.avatarType === 'IMAGE'
+                          ? variantProduct.mediaId
+                          : null);
+
+                      return (
+                        <div
+                          key={variant.id}
+                          className={`staff-product-compact-row staff-variant-modal__row${effectiveCount > 0 ? ' is-selected' : ''}`}
+                        >
+                          <button
+                            type="button"
+                            className="staff-product-compact-row__main"
+                            onClick={(event) =>
+                              incrementVariantFromPicker(variantProduct, variant, event)
+                            }
+                            aria-label={`Chọn ${variant.name}`}
+                          >
+                            <div
+                              className={`staff-product-compact-row__visual ${effectiveVariantMediaId ? 'has-image' : 'has-color'}`}
+                              style={{
+                                background: effectiveVariantMediaId
+                                  ? undefined
+                                  : variantProduct.avatarColor || '#0975f7',
+                              }}
+                            >
+                              {effectiveVariantMediaId ? (
+                                <img
+                                  src={`/api/v1/media/${effectiveVariantMediaId}`}
+                                  alt=""
+                                  loading="lazy"
+                                  decoding="async"
+                                />
+                              ) : (
+                                getProductInitials(variant.name)
+                              )}
+                            </div>
+
+                            <div className="staff-product-compact-row__info">
+                              <strong className="staff-product-compact-row__name">
+                                {variant.name}
+                              </strong>
+                              <div className="staff-product-compact-row__meta">
+                                {!wasCommitted && effectiveCount > 0 ? (
+                                  <span className="staff-product-compact-row__new-badge">
+                                    Mới thêm
+                                  </span>
+                                ) : wasCommitted && effectiveCount > 0 ? (
+                                  <span className="staff-product-compact-row__variant-badge">
+                                    Đã trong đơn
+                                  </span>
+                                ) : null}
+                                {variantProduct.unitName ? (
+                                  <span className="staff-product-compact-row__unit">
+                                    {variantProduct.unitName}
+                                  </span>
+                                ) : null}
+                              </div>
+                              <b className="staff-product-compact-row__price">
+                                {variant.salePriceVnd === null
+                                  ? 'Nhập giá'
+                                  : `${formatMoney(variant.salePriceVnd)}${isWeight ? `/${getWeightUnit(variantProduct.unitName)}` : ''}`}
+                              </b>
+                            </div>
+                          </button>
+
+                          <div className="staff-product-compact-row__action">
+                            {!isWeight && !isPromptPrice ? (
+                              effectiveCount > 0 ? (
+                                <div
+                                  className="staff-product-compact-stepper"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <button
+                                    type="button"
+                                    className="staff-product-compact-stepper__btn minus"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      decrementVariant(variantProduct, variant);
+                                    }}
+                                    aria-label={`Giảm ${variant.name}`}
+                                  >
+                                    −
+                                  </button>
+                                  <span
+                                    key={effectiveCount}
+                                    className="staff-product-compact-stepper__count"
+                                  >
+                                    {formatDecimal(effectiveCount)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="staff-product-compact-stepper__btn plus"
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      incrementVariantFromPicker(variantProduct, variant, event);
+                                    }}
+                                    aria-label={`Tăng ${variant.name}`}
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="staff-product-compact-add-btn"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    incrementVariantFromPicker(variantProduct, variant, event);
+                                  }}
+                                  aria-label={`Thêm ${variant.name}`}
+                                >
+                                  <PlusOutlined />
+                                </button>
+                              )
+                            ) : (
+                              <button
+                                type="button"
+                                className="staff-variant-modal__choose-btn"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  chooseVariant(variantProduct, variant, event);
+                                }}
+                              >
+                                {isPromptPrice ? 'Nhập giá' : 'Chọn'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="staff-variant-modal__footer">
+                    <div className="staff-variant-modal__summary">
+                      {totalVariantCount > 0 ? (
+                        <>
+                          <span className="staff-variant-modal__summary-label">Đã chọn</span>
+                          <b className="staff-variant-modal__summary-value">
+                            {formatDecimal(totalVariantCount)} món
+                            {totalVariantPrice > 0 ? ` · ${formatMoney(totalVariantPrice)}` : ''}
+                          </b>
+                        </>
+                      ) : (
+                        <span className="staff-variant-modal__summary-hint">
+                          Chạm món hoặc + để thêm
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="staff-variant-modal__done-btn"
+                      onClick={() => setVariantProduct(null)}
+                    >
+                      {totalVariantCount > 0 ? 'Xong' : 'Đóng'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })()
+          : null}
       </Modal>
       <StaffPromptPriceModal
         target={promptTarget}
@@ -10225,6 +10765,52 @@ function OrderEditor({
           }}
         />
       )}
+      <AnimatePresence>
+        {mobilePaymentMorph ? (
+          <motion.div
+            key="mobile-payment-morph"
+            className="staff-mobile-payment-morph-scene"
+            role="status"
+            aria-label="Đang mở trang thanh toán"
+          >
+            <motion.div
+              className="staff-mobile-payment-morph"
+              initial={{
+                x: mobilePaymentMorph.source.left,
+                y: mobilePaymentMorph.source.top,
+                scaleX: mobilePaymentMorph.source.width / mobilePaymentMorph.viewport.width,
+                scaleY: mobilePaymentMorph.source.height / mobilePaymentMorph.viewport.height,
+              }}
+              animate={{ x: 0, y: 0, scaleX: 1, scaleY: 1 }}
+              transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+              onAnimationComplete={finishMobilePaymentMorph}
+            >
+              <motion.span
+                className="staff-mobile-payment-morph__mark"
+                initial={{ opacity: 0, scale: 0.55 }}
+                animate={{ opacity: 1, scale: 1 }}
+                transition={{ delay: 0.13, duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              >
+                <CreditCardOutlined />
+              </motion.span>
+            </motion.div>
+            <motion.span
+              className="staff-mobile-payment-morph__origin-label"
+              style={{
+                top: mobilePaymentMorph.source.top,
+                left: mobilePaymentMorph.source.left,
+                width: mobilePaymentMorph.source.width,
+                height: mobilePaymentMorph.source.height,
+              }}
+              initial={{ opacity: 1 }}
+              animate={{ opacity: 0, scale: 0.98 }}
+              transition={{ duration: 0.14, ease: 'easeOut' }}
+            >
+              Thanh toán
+            </motion.span>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </motion.div>
   );
 }
@@ -10623,11 +11209,18 @@ function PaymentPage({
   auth: AuthContextResponse;
   presentation?: 'page' | 'drawer';
 }) {
+  const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { status: realtimeStatus } = useRealtime();
   const messageApi = toast;
   const holder = null;
+  const [showMobileMorphEntry, setShowMobileMorphEntry] = useState(
+    () =>
+      presentation === 'page' &&
+      !prefersReducedMotion() &&
+      Boolean((location.state as { mobilePaymentMorph?: boolean } | null)?.mobilePaymentMorph),
+  );
   useEffect(() => {
     finishPosInteraction('payment-shell', 'TAP_TO_SHELL', 'PAYMENT');
   }, []);
@@ -11602,6 +12195,42 @@ function PaymentPage({
   const paymentPage = (
     <div className="staff-payment-page">
       {holder}
+      <AnimatePresence>
+        {showMobileMorphEntry ? (
+          <motion.div
+            key="mobile-payment-morph-entry"
+            className="staff-mobile-payment-morph staff-mobile-payment-morph--entry"
+            aria-hidden="true"
+            initial={{ opacity: 1 }}
+            animate={{ opacity: quoteReady ? 0 : 1 }}
+            transition={{
+              delay: quoteReady ? 0.06 : 0,
+              duration: quoteReady ? 0.34 : 0,
+              ease: [0.16, 1, 0.3, 1],
+            }}
+            onAnimationComplete={() => {
+              if (quoteReady) setShowMobileMorphEntry(false);
+            }}
+          >
+            <motion.span
+              className="staff-mobile-payment-morph__mark"
+              initial={{ opacity: 1, scale: 1 }}
+              animate={
+                quoteReady
+                  ? { opacity: 0, scale: 1.12 }
+                  : { opacity: [0.82, 1, 0.82], scale: [0.96, 1.04, 0.96] }
+              }
+              transition={
+                quoteReady
+                  ? { duration: 0.28, ease: 'easeOut' }
+                  : { duration: 1.25, ease: 'easeInOut', repeat: Infinity }
+              }
+            >
+              <CreditCardOutlined />
+            </motion.span>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
       <header
         className={`staff-payment-page__header${presentation === 'drawer' ? ' is-drawer' : ''}`}
       >

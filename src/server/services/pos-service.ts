@@ -2148,18 +2148,19 @@ export class PosService {
       string,
       Omit<
         (typeof result.results)[number],
-        'variantId' | 'variantName' | 'salePriceVnd' | 'promptPrice'
+        'variantId' | 'variantName' | 'salePriceVnd' | 'promptPrice' | 'variantMediaId'
       > & {
         variants: Array<{
           id: string;
           name: string;
           salePriceVnd: number | null;
           promptPrice: 0 | 1;
+          mediaId?: string | null;
         }>;
       }
     >();
     for (const row of result.results) {
-      const product = products.get(row.productId) ?? {
+      const product: NonNullable<ReturnType<typeof products.get>> = products.get(row.productId) ?? {
         productId: row.productId,
         productName: row.productName,
         productType: row.productType,
@@ -2181,6 +2182,7 @@ export class PosService {
         name: row.variantName,
         salePriceVnd: row.salePriceVnd,
         promptPrice: row.promptPrice,
+        mediaId: row.variantMediaId ?? null,
       });
       products.set(row.productId, product);
     }
@@ -4607,6 +4609,9 @@ export class PosService {
           addedAt: item.addedAt,
           timeStartedAtMs: item.timeStartedAtMs,
           timeEndedAtMs: item.timeEndedAtMs,
+          avatarType: (item.avatarType as 'COLOR' | 'IMAGE' | null) ?? null,
+          avatarColor: item.avatarColor ?? null,
+          mediaId: item.mediaId ?? null,
         };
       }),
     );

@@ -1004,7 +1004,7 @@ export function OrderDetailPage({
         <Card className="order-detail-chain-banner" size="small">
           <div className="order-detail-chain-content">
             <span className="order-detail-chain-label">
-              <SwapOutlined style={{ marginRight: 6, color: '#0975F7' }} />
+              <SwapOutlined style={{ marginRight: 6, color: 'var(--pos-primary, #0975f7)' }} />
               <strong>Lịch sử chuyển bàn:</strong>
             </span>
             <div className="order-detail-chain-nodes">
@@ -1094,7 +1094,9 @@ export function OrderDetailPage({
                 </Descriptions.Item>
                 {invoice && (
                   <Descriptions.Item label="Mã hóa đơn">
-                    <strong style={{ color: '#0975F7' }}>{invoice.displayCode}</strong>
+                    <strong style={{ color: 'var(--pos-primary, #0975f7)' }}>
+                      {invoice.displayCode}
+                    </strong>
                   </Descriptions.Item>
                 )}
                 <Descriptions.Item label="Trạng thái">
@@ -1140,7 +1142,9 @@ export function OrderDetailPage({
                 title={
                   <div className="order-detail-card-title-row">
                     <span>
-                      <FieldTimeOutlined style={{ marginRight: 8, color: '#0975F7' }} />
+                      <FieldTimeOutlined
+                        style={{ marginRight: 8, color: 'var(--pos-primary, #0975f7)' }}
+                      />
                       Chi tiết tiền giờ theo phân đoạn
                     </span>
                     <Space size={8}>
@@ -1219,7 +1223,9 @@ export function OrderDetailPage({
               title={
                 <div className="order-detail-card-title-row">
                   <span>
-                    <ShoppingCartOutlined style={{ marginRight: 8, color: '#0975F7' }} />
+                    <ShoppingCartOutlined
+                      style={{ marginRight: 8, color: 'var(--pos-primary, #0975f7)' }}
+                    />
                     Danh sách mặt hàng & dịch vụ ({items.length})
                   </span>
                   <Tag color="blue">
@@ -1338,7 +1344,7 @@ export function OrderDetailPage({
                 <Avatar
                   size="large"
                   icon={<UserOutlined />}
-                  style={{ backgroundColor: '#0975F7' }}
+                  style={{ backgroundColor: 'var(--pos-primary, #0975f7)' }}
                 />
                 <div>
                   <strong>{customer?.name ?? 'Khách lẻ'}</strong>
@@ -1430,10 +1436,12 @@ export function OrderDetailPage({
                 title={
                   <div className="order-detail-card-title-row">
                     <span>
-                      <ClockCircleOutlined style={{ marginRight: 8, color: '#0975F7' }} />
+                      <ClockCircleOutlined
+                        style={{ marginRight: 8, color: 'var(--pos-primary, #0975f7)' }}
+                      />
                       Chi tiết các phân đoạn tính giờ (TimeSegments)
                     </span>
-                    <Badge count={liveTimeSegments.length} color="#0975F7" />
+                    <Badge count={liveTimeSegments.length} color="var(--pos-primary, #0975f7)" />
                   </div>
                 }
                 size="small"
@@ -1496,7 +1504,9 @@ export function OrderDetailPage({
               <Card
                 title={
                   <span>
-                    <SwapOutlined style={{ marginRight: 8, color: '#0975F7' }} />
+                    <SwapOutlined
+                      style={{ marginRight: 8, color: 'var(--pos-primary, #0975f7)' }}
+                    />
                     Lịch sử chuyển bàn ({tableTransfers.length})
                   </span>
                 }
@@ -1542,7 +1552,7 @@ export function OrderDetailPage({
               <Card
                 title={
                   <span>
-                    <TagOutlined style={{ marginRight: 8, color: '#0975F7' }} />
+                    <TagOutlined style={{ marginRight: 8, color: 'var(--pos-primary, #0975f7)' }} />
                     Lịch sử đổi giá tính giờ ({rateChanges.length})
                   </span>
                 }
@@ -1636,7 +1646,13 @@ export function OrderDetailPage({
                   </Col>
                   <Col xs={24} sm={8}>
                     <div style={{ fontSize: 13, color: '#166534' }}>Quà tặng kèm theo:</div>
-                    <div style={{ fontSize: 20, fontWeight: 700, color: '#0975F7' }}>
+                    <div
+                      style={{
+                        fontSize: 20,
+                        fontWeight: 700,
+                        color: 'var(--pos-primary, #0975f7)',
+                      }}
+                    >
                       {appliedPromotions.reduce((sum, p) => sum + (p.giftItems?.length ?? 0), 0)}{' '}
                       món quà
                     </div>

@@ -1,19 +1,16 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { PosStaffContext } from '@contracts/pos';
 import { isFestiveTheme, posThemeSkin, resolvePosTheme, type PosTheme } from '@contracts/pos-theme';
 import { apiRequest } from '@client/lib/api';
-import { MutedOutlined, SoundOutlined } from '@ant-design/icons';
-import { Tooltip } from 'antd';
-import { FestiveScene } from './PosFestive';
-import { claimPosSkin } from './pos-skin';
-import './pos-theme-skin.generated.css';
-import './pos-theme-skins.css';
-import {
-  festiveTapSound,
-  useFestiveTapSound,
-  useFestiveTapSoundEnabled,
-} from './festive-tap-sound';
+import { claimPosSkin, rememberPosTheme } from './pos-skin';
+
+// Festive decorations, skin stylesheets and tap sound load on demand, off the critical path.
+const loadFestiveLayer = () => import('./PosFestiveLayer');
+const FestiveLayer = lazy(loadFestiveLayer);
+const FestiveTapToggle = lazy(() =>
+  loadFestiveLayer().then((module) => ({ default: module.FestiveTapToggle })),
+);
 
 export function usePosTheme(context: PosStaffContext | undefined): PosTheme {
   const currentContext =
@@ -62,27 +59,22 @@ function usePosSkin(theme: PosTheme) {
 }
 
 export function PosThemeOverlay({ theme, ground }: { theme: PosTheme; ground: boolean }) {
-  useFestiveTapSound(theme);
   usePosSkin(theme);
-  return <FestiveScene theme={theme} ground={ground} />;
+  useEffect(() => rememberPosTheme(theme), [theme]);
+  if (!isFestiveTheme(theme)) return null;
+  return (
+    <Suspense fallback={null}>
+      <FestiveLayer theme={theme} ground={ground} />
+    </Suspense>
+  );
 }
 
 /** Per-device on/off switch for the festive tap sound. */
 export function FestiveMusicToggle({ theme }: { theme: PosTheme }) {
-  const enabled = useFestiveTapSoundEnabled();
   if (!isFestiveTheme(theme)) return null;
-  const label = enabled ? 'Tắt âm thanh khi bấm' : 'Bật âm thanh khi bấm';
   return (
-    <Tooltip title={label}>
-      <button
-        type="button"
-        className={`staff-pos-music-btn${enabled ? ' is-on' : ''}`}
-        aria-label={label}
-        aria-pressed={enabled}
-        onClick={() => festiveTapSound.setEnabled(!enabled)}
-      >
-        {enabled ? <SoundOutlined /> : <MutedOutlined />}
-      </button>
-    </Tooltip>
+    <Suspense fallback={null}>
+      <FestiveTapToggle />
+    </Suspense>
   );
 }

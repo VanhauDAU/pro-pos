@@ -570,37 +570,3 @@
     animation: none !important;
   }
 }
-
-/* ---------- Festive tap-sound toggle (header) ---------- */
-
-.staff-pos-music-btn {
-  position: relative;
-  flex-shrink: 0;
-  width: 36px;
-  height: 36px;
-  margin-right: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid #e2e8f0;
-  border-radius: 50%;
-  background: #fff;
-  color: #64748b;
-  font-size: 16px;
-  cursor: pointer;
-  transition:
-    color 180ms ease,
-    background-color 180ms ease,
-    border-color 180ms ease;
-}
-
-.staff-pos-music-btn.is-on {
-  border-color: #bfdbfe;
-  background: #eff6ff;
-  color: #1d4ed8;
-}
-
-.staff-pos-music-btn:focus-visible {
-  outline: 3px solid #0759b0;
-  outline-offset: 2px;
-}

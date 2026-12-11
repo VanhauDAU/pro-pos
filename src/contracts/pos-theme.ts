@@ -5,7 +5,8 @@
  * - `christmas`: lights, snowfall, pine tree, Santa and a reindeer sleigh on the bottom bar.
  * - `tet_lite`: hanging red lanterns + falling apricot / peach blossoms.
  * - `tet`: lanterns, blossoms, an apricot pot, bánh chưng & lì xì, and small fireworks.
- * Festive themes only show inside their season and switch themselves off when it ends.
+ * A festive theme shows as soon as the owner saves it and switches itself off when its
+ * (current or coming) season ends.
  */
 /*
  * Plain constants on purpose: this module ships on the POS critical path, and importing zod
@@ -119,13 +120,15 @@ export function nextPosThemeEnd(theme: PosTheme, now: number): number | null {
   return currentOrNextSeason(occasion, now)?.end ?? null;
 }
 
-/** The theme that should actually be shown now, after expiry and the season window. */
+/**
+ * The theme that should actually be shown now. A festive theme applies right after it is saved,
+ * even before its season starts, until it expires at the end of that season.
+ */
 export function resolvePosTheme(
   theme: PosTheme | null | undefined,
   expiresAt: number | null | undefined,
   now: number,
 ): PosTheme {
-  const occasion = posThemeOccasion(theme);
-  if (!theme || !occasion) return 'default';
-  return (expiresAt ?? 0) > now && isThemeSeason(occasion, now) ? theme : 'default';
+  if (!theme || !isFestiveTheme(theme)) return 'default';
+  return (expiresAt ?? 0) > now ? theme : 'default';
 }

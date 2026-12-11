@@ -29,7 +29,7 @@ import { PushNotificationControl } from '@client/features/pwa/PushNotificationCo
 
 import { posThemePrimaryColor } from '@contracts/pos-theme';
 import { PosAppSplash } from './PosAppSplash';
-import { FestiveMusicToggle, PosThemeOverlay, posThemeShellClass, usePosTheme } from './PosTheme';
+import { PosThemeOverlay, posThemeShellClass, usePosTheme } from './PosTheme';
 import { useLongPress } from './useLongPress';
 import {
   orderQuoteQueryOptions,
@@ -1179,7 +1179,6 @@ function StaffPosAreasReady({ bootstrap }: { bootstrap: AppBootstrapResponse }) 
             <PushNotificationControl csrfToken={bootstrap.auth.csrfToken} autoPrompt />
             <StaffHeader
               context={bootstrap.auth}
-              actionsSlot={<FestiveMusicToggle theme={posTheme} />}
               onOpenNotifications={() => setNotificationCenterOpen(true)}
             />
             <div className="staff-pos-main">

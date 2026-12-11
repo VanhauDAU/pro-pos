@@ -93,6 +93,12 @@ function StaffPosRoute() {
   const hasTableTransition = Boolean(
     (location.state as { transitionTableId?: string } | null)?.transitionTableId,
   );
+  /*
+   * Returning to the table list, or opening a table (it zooms in itself), shows the new screen
+   * fully opaque at once while the old one fades out on top of it. Fading both at the same time
+   * let the page background show through halfway, which read as a flash.
+   */
+  const enterInstantly = surface === 'areas' || hasTableTransition;
   const SurfacePage =
     surface === 'areas'
       ? staffPosAreasModule?.StaffPosAreasPage
@@ -104,6 +110,8 @@ function StaffPosRoute() {
 
     void surfaceModulePromise
       .then(() => {
+        // A POS opened straight on a table still returns to the list without a loading splash.
+        if (surface === 'shell') void loadStaffPosAreasPage().catch(() => undefined);
         if (!cancelled) setSurfaceModuleVersion((version) => version + 1);
       })
       .catch((error: unknown) => {
@@ -117,7 +125,7 @@ function StaffPosRoute() {
     return () => {
       cancelled = true;
     };
-  }, [surfaceModulePromise]);
+  }, [surface, surfaceModulePromise]);
 
   if (!bootstrap.data && bootstrap.error) {
     if (
@@ -204,10 +212,10 @@ function StaffPosRoute() {
       <motion.div
         key={surface === 'areas' ? 'areas-screen' : 'portal-screen'}
         className="staff-pos-surface-wrapper"
-        initial={{ opacity: surface === 'shell' && hasTableTransition ? 1 : 0 }}
+        initial={{ opacity: enterInstantly ? 1 : 0 }}
         animate={{
           opacity: 1,
-          transition: { duration: surface === 'shell' && hasTableTransition ? 0 : 0.14 },
+          transition: { duration: enterInstantly ? 0 : 0.14 },
         }}
         exit={{ opacity: 0, transition: { duration: 0.12 } }}
       >

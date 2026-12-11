@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect } from 'react';
 import { isFestiveTheme, type PosTheme } from '@contracts/pos-theme';
 import { posSound } from '@client/lib/sound';
 
@@ -6,12 +6,11 @@ import { posSound } from '@client/lib/sound';
  * Soft "tap" sound on table cards, primary buttons and the bottom nav while a festive theme (Noel / Tết) is on.
  * - Decoded once into a Web Audio buffer, so it plays instantly on every tap.
  * - Listens to `click` (not pointerdown) so scrolling a list never makes a sound.
- * - Respects the POS global mute and a per-device on/off switch (localStorage).
+ * - Respects the POS global mute.
  */
 
 const TAP_SRC = '/sounds/ui/tap.m4a';
-const STORAGE_KEY = 'pos-festive-tap-sound';
-const VOLUME = 0.12;
+const VOLUME = 0.05;
 const MIN_GAP_MS = 60;
 // Only the main touch points get a sound: table cards, primary buttons and the bottom nav.
 const TARGETS = [
@@ -24,39 +23,9 @@ class FestiveTapSound {
   private context: AudioContext | null = null;
   private buffer: AudioBuffer | null = null;
   private loading: Promise<void> | null = null;
-  private enabled = true;
   private claims = 0;
   private lastPlay = 0;
   private listening = false;
-  private listeners = new Set<() => void>();
-
-  constructor() {
-    if (typeof window === 'undefined') return;
-    try {
-      this.enabled = window.localStorage.getItem(STORAGE_KEY) !== 'off';
-    } catch {
-      this.enabled = true;
-    }
-  }
-
-  subscribe = (listener: () => void) => {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  };
-
-  getEnabled = () => this.enabled;
-
-  setEnabled(enabled: boolean) {
-    this.enabled = enabled;
-    try {
-      window.localStorage.setItem(STORAGE_KEY, enabled ? 'on' : 'off');
-    } catch {
-      // Private mode: keep the choice for this session only.
-    }
-    this.listeners.forEach((listener) => listener());
-  }
 
   claim() {
     this.claims += 1;
@@ -103,7 +72,7 @@ class FestiveTapSound {
   }
 
   private onClick = (event: MouseEvent) => {
-    if (!this.enabled || posSound.muted || this.claims <= 0) return;
+    if (posSound.muted || this.claims <= 0) return;
     const target = event.target instanceof Element ? event.target.closest(TARGETS) : null;
     if (!target || target.matches(':disabled, [aria-disabled="true"]')) return;
     const now = performance.now();
@@ -139,8 +108,4 @@ export const festiveTapSound = (singletonHost.proPosFestiveTapSound ??= new Fest
 export function useFestiveTapSound(theme: PosTheme) {
   const festive = isFestiveTheme(theme);
   useEffect(() => (festive ? festiveTapSound.claim() : undefined), [festive]);
-}
-
-export function useFestiveTapSoundEnabled() {
-  return useSyncExternalStore(festiveTapSound.subscribe, festiveTapSound.getEnabled, () => true);
 }

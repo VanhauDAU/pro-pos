@@ -28,6 +28,7 @@ import { RealtimeProvider, useRealtime } from '@client/realtime/RealtimeProvider
 import { PushNotificationControl } from '@client/features/pwa/PushNotificationControl';
 
 import { PosAppSplash } from './PosAppSplash';
+import { PosThemeOverlay, usePosTheme } from './PosTheme';
 import {
   orderQuoteQueryOptions,
   overviewRefreshInterval,
@@ -953,6 +954,7 @@ function AreasPage() {
 }
 
 function StaffPosAreasReady({ bootstrap }: { bootstrap: AppBootstrapResponse }) {
+  const posTheme = usePosTheme(bootstrap.pos?.context);
   const [notificationCenterOpen, setNotificationCenterOpen] = useState(false);
   const permissions = bootstrap.pos?.context.permissions ?? [];
   const canViewAreas = ['table.view', 'order.create', 'order.manage'].some((permission) =>
@@ -965,10 +967,17 @@ function StaffPosAreasReady({ bootstrap }: { bootstrap: AppBootstrapResponse }) 
   }, [bootstrap.auth.csrfToken]);
 
   return (
-    <ConfigProvider theme={{ token: { colorPrimary: BRAND, borderRadius: 8 } }}>
+    <ConfigProvider
+      theme={{
+        token: { colorPrimary: posTheme === 'christmas' ? '#b4232f' : BRAND, borderRadius: 8 },
+      }}
+    >
       <RealtimeProvider>
         <PosNotificationsProvider>
-          <div className="staff-pos-shell">
+          <div
+            className={`staff-pos-shell${posTheme === 'christmas' ? ' staff-pos-shell--christmas' : ''}`}
+          >
+            <PosThemeOverlay theme={posTheme} />
             <PushNotificationControl csrfToken={bootstrap.auth.csrfToken} autoPrompt />
             <StaffHeader
               context={bootstrap.auth}

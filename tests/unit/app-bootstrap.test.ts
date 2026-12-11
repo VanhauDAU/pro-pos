@@ -35,6 +35,8 @@ const employeeBootstrap: AppBootstrapResponse = {
   pos: {
     context: {
       storeId: 'store-1',
+      posTheme: 'default',
+      posThemeExpiresAt: null,
       storeName: 'Cửa hàng 1',
       employeeId: 'employee-1',
       employeeName: 'Thu ngân',

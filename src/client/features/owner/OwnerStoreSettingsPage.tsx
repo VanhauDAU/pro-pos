@@ -55,6 +55,8 @@ interface Ward {
 }
 
 interface StoreSettings {
+  posTheme: 'default' | 'christmas';
+  posThemeExpiresAt: number | null;
   id: string;
   name: string;
   status: 'ACTIVE' | 'LOCKED';
@@ -76,6 +78,7 @@ interface StoreSettings {
 }
 
 interface StoreFormValues {
+  posTheme: 'default' | 'christmas';
   name: string;
   phone: string;
   currency: string;
@@ -183,6 +186,10 @@ export function OwnerStoreSettingsPage() {
     const data = settings.data;
     setProvinceCode(data.provinceCode ?? undefined);
     form.setFieldsValue({
+      posTheme:
+        data.posTheme === 'christmas' && (data.posThemeExpiresAt ?? 0) > Date.now()
+          ? 'christmas'
+          : 'default',
       name: data.name,
       phone: normalizePhone(data.phone),
       currency: data.currency || 'VND',
@@ -304,6 +311,7 @@ export function OwnerStoreSettingsPage() {
           'X-CSRF-Token': authContext.data?.csrfToken ?? '',
         },
         body: JSON.stringify({
+          posTheme: values.posTheme,
           name: values.name,
           phone: values.phone || null,
           address: values.address,
@@ -357,6 +365,26 @@ export function OwnerStoreSettingsPage() {
       <Divider />
       <Form form={form} layout="vertical" onFinish={save} requiredMark={false}>
         <div className="owner-store-settings-layout">
+          <aside className="owner-store-settings-intro">
+            <Typography.Title level={4}>Giao diện POS</Typography.Title>
+            <Typography.Paragraph type="secondary">
+              Chọn mẫu giao diện dùng chung cho các máy POS của cửa hàng.
+            </Typography.Paragraph>
+          </aside>
+          <Card className="owner-store-settings-card">
+            <Form.Item
+              name="posTheme"
+              label="Mẫu giao diện"
+              extra="Mẫu Noel hiển thị từ 1–25/12 và tự trở về giao diện thường lúc 00:00 ngày 26/12 (giờ Việt Nam)."
+            >
+              <Select
+                options={[
+                  { value: 'default', label: 'Giao diện thường' },
+                  { value: 'christmas', label: 'Noel · tuyết rơi' },
+                ]}
+              />
+            </Form.Item>
+          </Card>
           <aside className="owner-store-settings-intro">
             <Typography.Title level={4}>Thông tin chung</Typography.Title>
             <Typography.Paragraph type="secondary">

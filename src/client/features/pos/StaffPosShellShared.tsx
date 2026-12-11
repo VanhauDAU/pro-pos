@@ -507,7 +507,8 @@ function StaffUserMenuPopup({
           size={40}
           className="staff-user-menu-pop__avatar"
           style={{
-            background: 'linear-gradient(135deg, #0975f7 0%, #0052cc 100%)',
+            background:
+              'linear-gradient(135deg, var(--pos-primary, #0975f7) 0%, var(--skin-700, #0052cc) 100%)',
             color: '#fff',
             fontWeight: 700,
             fontSize: 16,
@@ -749,7 +750,13 @@ export function StaffHeader({
           loading={loggingOut}
           aria-label="Tài khoản nhân viên"
         >
-          <Avatar style={{ background: '#d9ecff', color: BRAND, fontWeight: 700 }}>
+          <Avatar
+            style={{
+              background: 'var(--skin-100, #d9ecff)',
+              color: `var(--pos-primary, ${BRAND})`,
+              fontWeight: 700,
+            }}
+          >
             {context?.actor?.displayName
               ? context.actor.displayName.slice(0, 1).toUpperCase()
               : 'U'}

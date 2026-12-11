@@ -62,17 +62,6 @@ export function isMobilePhoneDevice(): boolean {
   return isPhoneWidth && Boolean(isTouchDevice);
 }
 
-/** Fired whenever an alert sound is about to play, so background music can step aside. */
-export const POS_SOUND_CUE_EVENT = 'pos:sound-cue';
-
-function announceSoundCue() {
-  try {
-    window.dispatchEvent(new Event(POS_SOUND_CUE_EVENT));
-  } catch {
-    // Ignore: listeners are optional.
-  }
-}
-
 export class SoundManager {
   private audioContext: AudioContext | null = null;
   private readonly audioBuffers = new Map<PosSoundType, AudioBuffer>();
@@ -308,7 +297,6 @@ export class SoundManager {
       if (this.seenKeys.has(options.dedupeKey)) return;
       this.seenKeys.set(options.dedupeKey, Date.now());
     }
-    announceSoundCue();
 
     const isPayment = type === 'PAYMENT_SUCCESS';
     const immediate = options?.immediate ?? isPayment;
@@ -721,7 +709,6 @@ export class SoundManager {
    */
   playPaymentSuccess(customVolume = 1.0): boolean {
     if (typeof window === 'undefined' || this.isMuted) return false;
-    announceSoundCue();
     void this.executePaymentSuccessPlay(customVolume);
     return true;
   }

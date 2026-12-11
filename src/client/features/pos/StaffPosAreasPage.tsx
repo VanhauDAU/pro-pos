@@ -27,6 +27,7 @@ import {
 import { RealtimeProvider, useRealtime } from '@client/realtime/RealtimeProvider';
 import { PushNotificationControl } from '@client/features/pwa/PushNotificationControl';
 
+import { posThemePrimaryColor } from '@contracts/pos-theme';
 import { PosAppSplash } from './PosAppSplash';
 import { FestiveMusicToggle, PosThemeOverlay, posThemeShellClass, usePosTheme } from './PosTheme';
 import { useLongPress } from './useLongPress';
@@ -1168,7 +1169,9 @@ function StaffPosAreasReady({ bootstrap }: { bootstrap: AppBootstrapResponse }) 
   }, [bootstrap.auth.csrfToken]);
 
   return (
-    <ConfigProvider theme={{ token: { colorPrimary: BRAND, borderRadius: 8 } }}>
+    <ConfigProvider
+      theme={{ token: { colorPrimary: posThemePrimaryColor(posTheme, BRAND), borderRadius: 8 } }}
+    >
       <RealtimeProvider>
         <PosNotificationsProvider>
           <div className={`staff-pos-shell${posThemeShellClass(posTheme)}`}>

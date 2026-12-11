@@ -55,6 +55,7 @@ export class StoreRepository {
         `SELECT
           s.id, s.name, s.status, s.timezone, ss.phone, ss.address,
           ss.currency, ss.business_day_cutoff_minutes AS businessDayCutoffMinutes,
+          ss.pos_theme AS posTheme, ss.pos_theme_expires_at AS posThemeExpiresAt,
           ss.employee_remember_session_hours AS employeeRememberSessionHours,
           ss.bank_name AS bankName, ss.bank_account_number AS bankAccountNumber,
           ss.bank_account_name AS bankAccountName, ss.bank_qr_media_id AS bankQrMediaId,
@@ -77,6 +78,8 @@ export class StoreRepository {
         address: string | null;
         currency: string;
         businessDayCutoffMinutes: number;
+        posTheme: 'default' | 'christmas';
+        posThemeExpiresAt: number | null;
         employeeRememberSessionHours: number;
         bankName: string | null;
         bankAccountNumber: string | null;
@@ -275,6 +278,8 @@ export class StoreRepository {
 
   async updateSettings(input: {
     storeId: string;
+    posTheme?: 'default' | 'christmas';
+    posThemeExpiresAt?: number | null;
     name: string;
     phone: string | null;
     address: string | null;
@@ -303,6 +308,8 @@ export class StoreRepository {
                bank_name = ?, bank_account_number = ?, bank_account_name = ?,
                bank_qr_media_id = ?, province_code = ?, province_name = ?,
                ward_code = ?, ward_name = ?,
+               pos_theme = COALESCE(?, pos_theme),
+               pos_theme_expires_at = CASE WHEN ? IS NULL THEN pos_theme_expires_at ELSE ? END,
                updated_at = ?
            WHERE store_id = ?`,
         )
@@ -319,6 +326,9 @@ export class StoreRepository {
           input.provinceName,
           input.wardCode,
           input.wardName,
+          input.posTheme ?? null,
+          input.posTheme ?? null,
+          input.posThemeExpiresAt ?? null,
           input.now,
           input.storeId,
         ),

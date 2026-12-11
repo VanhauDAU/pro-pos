@@ -129,6 +129,7 @@ import { buildFixedVietQrImageUrl } from '@domain/receipt/receipt-document';
 import { PosCustomerSelector } from './PosCustomerSelector';
 import { getPosCustomerAccess } from './pos-customer-access';
 import { PosAppSplash } from './PosAppSplash';
+import { PosThemeOverlay, usePosTheme } from './PosTheme';
 import { StaffDateTimeInput } from './StaffDateTimeInput';
 import { toast } from 'sonner';
 import type { CustomerSummary } from '@contracts/customer';
@@ -12128,6 +12129,7 @@ function StaffPosPortalReady({ bootstrap }: { bootstrap: AppBootstrapResponse })
   );
   const auth = { data: bootstrap.auth };
   const posContext = { data: bootstrap.pos?.context };
+  const posTheme = usePosTheme(posContext.data);
   useEffect(() => {
     setPosPerformanceCsrfToken(auth.data?.csrfToken);
     return () => setPosPerformanceCsrfToken(null);
@@ -12288,10 +12290,17 @@ function StaffPosPortalReady({ bootstrap }: { bootstrap: AppBootstrapResponse })
   const paymentOrderId = isPayment ? location.pathname.split('/')[3] : undefined;
 
   return (
-    <ConfigProvider theme={{ token: { colorPrimary: BRAND, borderRadius: 8 } }}>
+    <ConfigProvider
+      theme={{
+        token: { colorPrimary: posTheme === 'christmas' ? '#b4232f' : BRAND, borderRadius: 8 },
+      }}
+    >
       <RealtimeProvider>
         <PosNotificationsProvider>
-          <div className={`staff-pos-shell${isFullScreen ? ' staff-pos-shell--editor' : ''}`}>
+          <div
+            className={`staff-pos-shell${isFullScreen ? ' staff-pos-shell--editor' : ''}${posTheme === 'christmas' ? ' staff-pos-shell--christmas' : ''}`}
+          >
+            <PosThemeOverlay theme={posTheme} />
             <PushNotificationControl csrfToken={auth.data.csrfToken} autoPrompt />
             {!isFullScreen ? (
               <StaffHeader

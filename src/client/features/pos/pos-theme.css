@@ -1,0 +1,63 @@
+.staff-pos-shell--christmas {
+  --brand-primary: #b4232f;
+  --brand-primary-dark: #8e1826;
+  --brand-primary-soft: #fff0ed;
+  background: #f7f5f0;
+}
+
+.staff-pos-shell--christmas .staff-pos-header {
+  background: linear-gradient(105deg, #fffaf1, #f4f8ef);
+  border-bottom: 3px solid #d5ae59;
+}
+
+.staff-pos-shell--christmas .staff-pos-main {
+  background: #faf8f2;
+}
+
+.staff-pos-shell--christmas .staff-pos-bottom-nav {
+  background: #fffaf2;
+  border-top-color: #d5ae59;
+}
+
+.staff-pos-shell--christmas .staff-pos-bottom-nav button.is-active {
+  color: #a8202e;
+  background: #fff0e9;
+}
+
+.staff-pos-shell--christmas .staff-table-card--available {
+  border-color: #a5bea8;
+  background: #fffefa;
+}
+
+.staff-pos-shell--christmas .staff-table-card--takeaway-create:hover {
+  border-color: #ae2c36 !important;
+}
+
+.pos-christmas-snow {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 30;
+}
+
+.pos-christmas-snow span {
+  position: absolute;
+  top: -24px;
+  color: #b9dbe5;
+  opacity: 0.7;
+  text-shadow: 0 1px 2px #1d574455;
+  animation: pos-snow-fall linear infinite;
+}
+
+@keyframes pos-snow-fall {
+  to {
+    transform: translate3d(35px, 110vh, 0) rotate(180deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pos-christmas-snow {
+    display: none;
+  }
+}

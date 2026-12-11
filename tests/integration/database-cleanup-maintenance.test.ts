@@ -1151,6 +1151,7 @@ describe('Database Retention Cleanup Maintenance', () => {
     // TEST 9 & 10: ORDER_BATCH_SAVED and Security Audit Logs
     const oldOrderBatchSavedAuditId = `audit-obs-old-${crypto.randomUUID()}`;
     const freshOrderBatchSavedAuditId = `audit-obs-fresh-${crypto.randomUUID()}`;
+    const oldRevenueReportViewAuditId = `audit-report-view-old-${crypto.randomUUID()}`;
     const securityAuditId = `audit-sec-${crypto.randomUUID()}`;
 
     await env.DB.batch([
@@ -1162,6 +1163,10 @@ describe('Database Retention Cleanup Maintenance', () => {
         `INSERT INTO audit_logs (id, store_id, actor_user_id, action, entity_type, entity_id, request_id, created_at)
          VALUES (?, ?, ?, 'ORDER_BATCH_SAVED', 'ORDER', ?, 'req-obs-2', ?)`,
       ).bind(freshOrderBatchSavedAuditId, storeId, userId, ordOpenId, twoDaysAgo),
+      env.DB.prepare(
+        `INSERT INTO audit_logs (id, store_id, actor_user_id, action, entity_type, entity_id, request_id, created_at)
+         VALUES (?, ?, ?, 'REVENUE_REPORT_VIEWED', 'REVENUE_REPORT', 'OVERVIEW', 'req-report-view-1', ?)`,
+      ).bind(oldRevenueReportViewAuditId, storeId, userId, tenDaysAgo),
       env.DB.prepare(
         `INSERT INTO audit_logs (id, store_id, actor_user_id, action, entity_type, entity_id, request_id, created_at)
          VALUES (?, ?, ?, 'STORE_SETTINGS_UPDATED', 'STORE', ?, 'req-sec-1', ?)`,
@@ -1360,6 +1365,11 @@ describe('Database Retention Cleanup Maintenance', () => {
         .bind(freshOrderBatchSavedAuditId)
         .first(),
     ).not.toBeNull();
+    expect(
+      await env.DB.prepare('SELECT 1 FROM audit_logs WHERE id = ?')
+        .bind(oldRevenueReportViewAuditId)
+        .first(),
+    ).toBeNull();
     expect(
       await env.DB.prepare('SELECT 1 FROM audit_logs WHERE id = ?').bind(securityAuditId).first(),
     ).not.toBeNull();

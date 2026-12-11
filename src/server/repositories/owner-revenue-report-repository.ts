@@ -24,8 +24,18 @@ export interface RawRevenueCancelledOrderRow {
   cancelledAt: number;
   total: number;
   orderType: 'DINE_IN' | 'TAKEAWAY';
+  cancelledBy: string;
   cancelledByName: string;
   reason: string;
+}
+
+export interface StaffReportMemberRow {
+  userId: string;
+  displayName: string;
+  username: string;
+  roleName: string;
+  status: 'ACTIVE' | 'DISABLED';
+  lastSeenAt: number | null;
 }
 
 export interface RevenueReportStoreSettingsRow {
@@ -47,6 +57,28 @@ export class OwnerRevenueReportRepository {
       )
       .bind(storeId)
       .first<RevenueReportStoreSettingsRow>();
+  }
+
+  async getStaffMembers(storeId: string): Promise<StaffReportMemberRow[]> {
+    const result = await this.db
+      .prepare(
+        `SELECT u.id AS userId, u.display_name AS displayName, u.username,
+                role.name AS roleName,
+                CASE WHEN u.status = 'ACTIVE' AND membership.status = 'ACTIVE'
+                  THEN 'ACTIVE' ELSE 'DISABLED' END AS status,
+                (SELECT MAX(session.last_seen_at)
+                 FROM auth_sessions session
+                 WHERE session.store_id = membership.store_id
+                   AND session.user_id = membership.user_id) AS lastSeenAt
+         FROM store_memberships membership
+         JOIN users u ON u.id = membership.user_id
+         JOIN roles role ON role.id = membership.role_id AND role.store_id = membership.store_id
+         WHERE membership.store_id = ? AND membership.deleted_at IS NULL AND role.code <> 'OWNER'
+         ORDER BY u.display_name COLLATE NOCASE`,
+      )
+      .bind(storeId)
+      .all<StaffReportMemberRow>();
+    return result.results;
   }
 
   async getCompletedInvoices(
@@ -132,7 +164,7 @@ export class OwnerRevenueReportRepository {
         `SELECT o.id, COALESCE(o.cancelled_at, o.updated_at) AS cancelledAt,
                 COALESCE((SELECT SUM(oi.line_total) FROM order_items oi
                           WHERE oi.store_id = o.store_id AND oi.order_id = o.id), 0) AS total,
-                'DINE_IN' AS orderType,
+                'DINE_IN' AS orderType, command.actor_user_id AS cancelledBy,
                 COALESCE(user.display_name, 'Nhân viên') AS cancelledByName,
                 COALESCE(o.cancel_reason, 'Không có lý do') AS reason
          FROM orders o
@@ -148,7 +180,7 @@ export class OwnerRevenueReportRepository {
          SELECT o.id, COALESCE(o.cancelled_at, o.updated_at) AS cancelledAt,
                 COALESCE((SELECT SUM(oi.net_line_total) FROM takeaway_order_items oi
                           WHERE oi.store_id = o.store_id AND oi.order_id = o.id), 0) AS total,
-                'TAKEAWAY' AS orderType,
+                'TAKEAWAY' AS orderType, command.actor_user_id AS cancelledBy,
                 COALESCE(user.display_name, 'Nhân viên') AS cancelledByName,
                 COALESCE(o.cancel_reason, 'Không có lý do') AS reason
          FROM takeaway_orders o

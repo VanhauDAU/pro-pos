@@ -298,6 +298,34 @@ export class StoreRealtimeRoom extends DurableObject<CloudflareBindings> {
     }
   }
 
+  async broadcastStaffNotification(
+    storeId: string,
+    broadcastId: string,
+    action: 'CREATED' | 'CANCELLED' | 'DELETED' | 'RESPONDED',
+  ): Promise<number> {
+    this.ensureStore(storeId);
+    const frame: RealtimeServerFrame = {
+      type: 'staff_broadcast',
+      storeId,
+      broadcastId,
+      action,
+    };
+    const payload = JSON.stringify(frame);
+    const now = Date.now();
+    let delivered = 0;
+    for (const ws of this.ctx.getWebSockets()) {
+      const attachment = ws.deserializeAttachment() as RealtimeConnectionAttachment | null;
+      if (!attachment || attachment.storeId !== storeId || attachment.reauthAt <= now) {
+        continue;
+      }
+      try {
+        ws.send(payload);
+        delivered += 1;
+      } catch {}
+    }
+    return delivered;
+  }
+
   async requestDevicePushPrompt(storeId: string, deviceId: string): Promise<number> {
     this.ensureStore(storeId);
     let sent = 0;

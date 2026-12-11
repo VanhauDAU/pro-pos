@@ -42,6 +42,8 @@
     "src/client/features/pos/pos-customer-access.ts",
     "src/client/features/pos/pos-error.ts",
     "src/client/features/pos/pos-order-query.ts",
+    "src/client/features/pos/useClosedOrderExit.ts",
+    "src/client/features/pos/useLongPress.ts",
     "src/client/features/pos/pos-notification-tracker.ts",
     "src/client/features/pos/pos-overview-delta.ts",
     "src/client/realtime/client.ts",
@@ -60,6 +62,8 @@
     "src/client/lib/request-activity.ts",
     "src/client/lib/zip.ts",
     "src/client/lib/format-bytes.ts",
+    "src/client/features/pos/MobileAddDishTab.tsx",
+    "src/client/features/pos/StaffBroadcastModal.tsx",
     "src/client/env.d.ts",
     "worker-configuration.d.ts"
   ]

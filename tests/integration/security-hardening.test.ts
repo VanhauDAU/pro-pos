@@ -451,6 +451,49 @@ describe('PRO-010A API security and tenant boundaries', () => {
       staffOptions: [],
       cancellations: [],
     });
+    const accessLog = await env.DB.prepare(
+      `SELECT action, actor_user_id AS actorUserId, after_json AS afterJson
+       FROM audit_logs
+       WHERE store_id = ? AND action = 'REVENUE_REPORT_VIEWED'
+       ORDER BY created_at DESC LIMIT 1`,
+    )
+      .bind(storeA.storeId)
+      .first<{ action: string; actorUserId: string; afterJson: string }>();
+    expect(accessLog).toMatchObject({
+      action: 'REVENUE_REPORT_VIEWED',
+      actorUserId: employeeId,
+    });
+    expect(JSON.parse(accessLog!.afterJson)).toEqual({
+      reportType: 'OVERVIEW',
+      timeRange: 'today',
+    });
+
+    const employeeAccessHistory = await SELF.fetch(
+      `${ORIGIN}/api/v1/owner/analytics/reports/revenue/access-logs`,
+      { headers },
+    );
+    expect(employeeAccessHistory.status).toBe(401);
+    const ownerAccessHistory = await SELF.fetch(
+      `${ORIGIN}/api/v1/owner/analytics/reports/revenue/access-logs`,
+      { headers: ownerHeaders(storeA) },
+    );
+    expect(ownerAccessHistory.status).toBe(200);
+    const historyPayload = (await ownerAccessHistory.json()) as {
+      data: Array<{
+        actorUserId: string;
+        actorName: string;
+        deviceName: string | null;
+        reportType: string;
+        timeRange: string;
+      }>;
+    };
+    expect(historyPayload.data[0]).toMatchObject({
+      actorUserId: employeeId,
+      actorName: 'Order-only employee',
+      deviceName: expect.any(String),
+      reportType: 'OVERVIEW',
+      timeRange: 'today',
+    });
     const paymentDenied = await SELF.fetch(
       `${ORIGIN}/api/v1/owner/analytics/reports/revenue?reportType=PAYMENT_METHOD&timeRange=today`,
       { headers },

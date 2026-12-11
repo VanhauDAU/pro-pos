@@ -156,6 +156,16 @@ export interface RevenueReportResponseDto {
   cancellations: RevenueReportCancellationRowDto[];
 }
 
+export interface RevenueReportAccessLogDto {
+  id: string;
+  actorUserId: string;
+  actorName: string;
+  deviceName: string | null;
+  reportType: RevenueReportType;
+  timeRange: RevenueReportTimeRange;
+  viewedAt: number;
+}
+
 export interface RevenueReportPrintSnapshotDto {
   id: string;
   storeId: string;

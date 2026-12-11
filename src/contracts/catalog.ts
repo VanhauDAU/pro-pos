@@ -65,6 +65,7 @@ const productVariantSchema = z.object({
   salePriceVnd: z.number().int().nonnegative().nullable(),
   costPriceVnd: z.number().int().nonnegative().default(0),
   promptPrice: z.boolean().default(false),
+  mediaId: z.string().uuid().nullable().optional(),
 });
 
 const productFieldsSchema = {
@@ -174,7 +175,9 @@ export const updateServiceTableStatusSchema = z.object({
 });
 
 export const updateServiceTablePricingSchema = z.object({
-  timeProductId: z.uuid(),
+  timeProductId: z
+    .union([z.string().uuid(), z.literal(''), z.null(), z.undefined()])
+    .transform((val) => (val ? val : null)),
 });
 
 export const reorderServiceTablesSchema = z
@@ -269,10 +272,26 @@ export interface CatalogImportSummary {
   unitsToCreate: string[];
 }
 
+export interface CatalogImportPreviewItem {
+  sourceRow: number;
+  action: CatalogImportAction;
+  productId: string | null;
+  name: string;
+  productType: string | null;
+  categoryName: string | null;
+  unitName: string | null;
+  variantCount: number;
+  priceDisplay: string;
+  variantsSummary?: string | null;
+  errors: string[];
+  suggestions: string[];
+}
+
 export interface CatalogImportPreviewResult {
   normalizedPayloadHash: string;
   summary: CatalogImportSummary;
   issues: CatalogImportIssue[];
+  items?: CatalogImportPreviewItem[];
 }
 
 export interface CatalogImportCommitResult extends CatalogImportPreviewResult {

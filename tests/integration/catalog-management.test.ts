@@ -6,6 +6,7 @@ import { PlatformService } from '@server/services/platform-service';
 
 describe('Owner catalog management', () => {
   let storeId: string;
+  let ownerUserId: string;
   let catalog: CatalogService;
   let categoryId: string;
   let unitId: string;
@@ -19,6 +20,7 @@ describe('Owner catalog management', () => {
       ownerEmail: 'catalog.owner@example.com',
     });
     storeId = store.storeId;
+    ownerUserId = store.ownerUserId;
     catalog = new CatalogService(env);
     ({ id: categoryId } = await catalog.createNamed(storeId, 'categories', 'Đồ uống'));
     const existingUnits = (await catalog.listNamed(storeId, 'units')).results;
@@ -151,5 +153,79 @@ describe('Owner catalog management', () => {
         ],
       }),
     ).rejects.toMatchObject({ code: 'PRICING_CONFIG_INVALID' });
+  });
+
+  it('saves and resolves separate media for products with 2 or more variants', async () => {
+    const mediaId1 = crypto.randomUUID();
+    const mediaId2 = crypto.randomUUID();
+    const now = Date.now();
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO media_objects (id, store_id, object_key, mime_type, byte_size, status, created_by, created_at)
+         VALUES (?, ?, ?, 'image/png', 100, 'ACTIVE', ?, ?)`,
+      ).bind(mediaId1, storeId, `stores/${storeId}/media/${mediaId1}.png`, ownerUserId, now),
+      env.DB.prepare(
+        `INSERT INTO media_objects (id, store_id, object_key, mime_type, byte_size, status, created_by, created_at)
+         VALUES (?, ?, ?, 'image/png', 100, 'ACTIVE', ?, ?)`,
+      ).bind(mediaId2, storeId, `stores/${storeId}/media/${mediaId2}.png`, ownerUserId, now),
+    ]);
+
+    // Create product with 2 variants, each having a distinct mediaId
+    const { id: multiVariantProdId } = await catalog.createProduct(storeId, {
+      name: 'Trà Sữa Oolong',
+      description: 'Trà sữa đậm vị',
+      productType: 'QUANTITY',
+      categoryId: null,
+      unitId,
+      avatarType: 'COLOR',
+      avatarColor: '#10b981',
+      variants: [
+        {
+          name: 'Size M',
+          salePriceVnd: 30_000,
+          costPriceVnd: 10_000,
+          promptPrice: false,
+          mediaId: mediaId1,
+        },
+        {
+          name: 'Size L',
+          salePriceVnd: 38_000,
+          costPriceVnd: 14_000,
+          promptPrice: false,
+          mediaId: mediaId2,
+        },
+      ],
+    });
+
+    const loaded = await catalog.getProduct(storeId, multiVariantProdId);
+    expect(loaded.variants).toHaveLength(2);
+    const sizeM = loaded.variants.find((v) => v.name === 'Size M');
+    const sizeL = loaded.variants.find((v) => v.name === 'Size L');
+    expect(sizeM?.mediaId).toBe(mediaId1);
+    expect(sizeL?.mediaId).toBe(mediaId2);
+
+    // If updated to only 1 variant, mediaId should be cleared/nullified
+    await catalog.updateProduct(storeId, multiVariantProdId, {
+      name: 'Trà Sữa Oolong',
+      description: 'Trà sữa đậm vị',
+      productType: 'QUANTITY',
+      categoryId: null,
+      unitId,
+      avatarType: 'COLOR',
+      avatarColor: '#10b981',
+      variants: [
+        {
+          name: 'Size M',
+          salePriceVnd: 30_000,
+          costPriceVnd: 10_000,
+          promptPrice: false,
+          mediaId: mediaId1,
+        },
+      ],
+    });
+
+    const updatedSingle = await catalog.getProduct(storeId, multiVariantProdId);
+    expect(updatedSingle.variants).toHaveLength(1);
+    expect(updatedSingle.variants[0]?.mediaId).toBeNull();
   });
 });

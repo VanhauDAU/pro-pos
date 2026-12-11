@@ -8,6 +8,7 @@ import {
   EditOutlined,
   ExperimentOutlined,
   MobileOutlined,
+  NotificationOutlined,
   PrinterOutlined,
   QrcodeOutlined,
   ReloadOutlined,
@@ -734,6 +735,19 @@ export function OwnerNotificationSettingsPage() {
             loading={overviewQuery.isFetching}
           >
             Làm mới
+          </Button>
+          <Button
+            type="primary"
+            icon={<NotificationOutlined />}
+            onClick={() => navigate('/owner/staff/broadcasts')}
+            style={{
+              background: 'linear-gradient(135deg, #0975f7 0%, #0052cc 100%)',
+              borderColor: '#0975f7',
+              boxShadow: '0 2px 8px rgba(9, 117, 247, 0.25)',
+              fontWeight: 600,
+            }}
+          >
+            Bắn thông báo POS
           </Button>
           <Button
             type="primary"

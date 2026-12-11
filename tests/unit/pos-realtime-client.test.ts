@@ -333,4 +333,43 @@ describe('PosRealtimeClient connection lifecycle', () => {
     expect(testCase.notify).toHaveBeenCalledWith(expect.stringContaining(testCase.message));
     expect(notificationMocks.playPosSound).toHaveBeenCalledOnce();
   });
+
+  it('invalidates pos-active-broadcast and dispatches event when staff_broadcast frame arrives', async () => {
+    const queryClient = new QueryClient();
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined);
+    const onStaffBroadcast = vi.fn();
+    const client = new PosRealtimeClient(
+      'store-1',
+      queryClient,
+      vi.fn(),
+      vi.fn(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      onStaffBroadcast,
+    );
+
+    client.start();
+    const socket = MockWebSocket.instances[0]!;
+    socket.open();
+
+    socket.serverMessage({
+      type: 'staff_broadcast',
+      storeId: 'store-1',
+      broadcastId: 'sbn_123',
+      action: 'CREATED',
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['pos-active-broadcast'],
+      refetchType: 'active',
+    });
+    expect(onStaffBroadcast).toHaveBeenCalledWith({
+      type: 'staff_broadcast',
+      storeId: 'store-1',
+      broadcastId: 'sbn_123',
+      action: 'CREATED',
+    });
+  });
 });

@@ -1415,9 +1415,10 @@ export function GuestOrderPage() {
               <div className="qr-cart-items-list">
                 {cartLines.map((line) => {
                   const isEditingNote = editingNoteVariantId === line.variant.id;
-                  const hasCustomAvatar = Boolean(
-                    line.product.avatarType === 'IMAGE' && line.product.mediaId,
-                  );
+                  const effectiveMediaId =
+                    line.variant.mediaId ||
+                    (line.product.avatarType === 'IMAGE' ? line.product.mediaId : null);
+                  const hasCustomAvatar = Boolean(effectiveMediaId);
                   const isMultiVariants =
                     line.variant.name !== 'Default' && line.variant.name !== 'Mặc định';
 
@@ -1431,7 +1432,7 @@ export function GuestOrderPage() {
                         >
                           {hasCustomAvatar ? (
                             <img
-                              src={mediaUrl(line.product.mediaId!)}
+                              src={mediaUrl(effectiveMediaId!)}
                               alt={line.product.name}
                               className="qr-cart-item-img"
                               loading="lazy"
@@ -1681,13 +1682,21 @@ export function GuestOrderPage() {
         >
           {customizingProduct ? (
             <div>
-              {customizingProduct.avatarType === 'IMAGE' && customizingProduct.mediaId ? (
-                <img
-                  src={`/api/v1/guest-order/media/${customizingProduct.mediaId}`}
-                  alt={customizingProduct.name}
-                  className="qr-guest-modal-img has-image"
-                />
-              ) : null}
+              {(() => {
+                const selectedVariant = customizingProduct.variants.find(
+                  (v) => v.id === selectedVariantId,
+                );
+                const modalMediaId =
+                  selectedVariant?.mediaId ||
+                  (customizingProduct.avatarType === 'IMAGE' ? customizingProduct.mediaId : null);
+                return modalMediaId ? (
+                  <img
+                    src={mediaUrl(modalMediaId)}
+                    alt={customizingProduct.name}
+                    className="qr-guest-modal-img has-image"
+                  />
+                ) : null;
+              })()}
 
               {/* Variants Selector */}
               {customizingProduct.variants.length > 1 ? (
@@ -1704,10 +1713,20 @@ export function GuestOrderPage() {
                           type="button"
                           className={`qr-guest-variant-btn ${isSelected ? 'is-active' : ''}`}
                           onClick={() => setSelectedVariantId(v.id)}
+                          style={{ display: 'flex', alignItems: 'center', gap: 8 }}
                         >
-                          <div>{v.name}</div>
-                          <div style={{ fontSize: 12, opacity: 0.85 }}>
-                            {formatVnd(v.salePriceVnd)}
+                          {v.mediaId ? (
+                            <img
+                              src={mediaUrl(v.mediaId)}
+                              alt=""
+                              style={{ width: 28, height: 28, borderRadius: 6, objectFit: 'cover' }}
+                            />
+                          ) : null}
+                          <div>
+                            <div>{v.name}</div>
+                            <div style={{ fontSize: 12, opacity: 0.85 }}>
+                              {formatVnd(v.salePriceVnd)}
+                            </div>
                           </div>
                         </button>
                       );

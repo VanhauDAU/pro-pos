@@ -44,6 +44,7 @@ export interface MaintenanceCleanupResult {
 }
 
 export const OPERATIONAL_AUDIT_ACTIONS = [
+  'REVENUE_REPORT_VIEWED',
   'TABLE_OPENED',
   'TAKEAWAY_ORDER_CREATED',
   'ORDER_ITEM_ADDED',

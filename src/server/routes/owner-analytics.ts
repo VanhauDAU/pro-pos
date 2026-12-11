@@ -1,11 +1,15 @@
 import { Hono } from 'hono';
 
 import { dashboardQuerySchema } from '@contracts/dashboard';
+import { staffReportQuerySchema } from '@contracts/staff-report';
 import { printProductReportSchema, productReportQuerySchema } from '@contracts/reports';
 import {
   printRevenueReportSchema,
   revenueReportQuerySchema,
   revenueReportTypePermissions,
+  type RevenueReportAccessLogDto,
+  type RevenueReportTimeRange,
+  type RevenueReportType,
 } from '@contracts/revenue-report';
 import { success } from '@server/lib/response';
 import { AppError } from '@server/lib/app-error';
@@ -19,8 +23,10 @@ import {
 import { OwnerDashboardService } from '@server/services/owner-dashboard-service';
 import { OwnerProductReportService } from '@server/services/owner-product-report-service';
 import { OwnerRevenueReportService } from '@server/services/owner-revenue-report-service';
+import { OwnerStaffReportService } from '@server/services/owner-staff-report-service';
 import { ProductReportPrintService } from '@server/services/product-report-print-service';
 import { RevenueReportPrintService } from '@server/services/revenue-report-print-service';
+import { AuditRepository } from '@server/repositories/audit-repository';
 import type { AppEnv } from '@server/types';
 
 const ownerAnalyticsRoutes = new Hono<AppEnv>();
@@ -73,7 +79,66 @@ ownerAnalyticsRoutes.get('/reports/revenue', requireActor('OWNER', 'EMPLOYEE'), 
   const storeId = c.get('actor').storeId!;
   const parsed = parseRevenueReportQuery(c.req.query());
   await assertPermission(c, revenueReportTypePermissions[parsed.reportType]);
-  return success(c, await new OwnerRevenueReportService(c.env).getRevenueReport(storeId, parsed));
+  const report = await new OwnerRevenueReportService(c.env).getRevenueReport(storeId, parsed);
+  const actor = c.get('actor');
+  if (actor.kind === 'EMPLOYEE') {
+    await new AuditRepository(c.env.DB).record({
+      storeId,
+      context: {
+        actorUserId: actor.id,
+        actorSessionId: c.get('sessionId'),
+        deviceId: c.get('device')?.id ?? null,
+        requestId: c.get('requestId'),
+      },
+      action: 'REVENUE_REPORT_VIEWED',
+      entityType: 'REVENUE_REPORT',
+      entityId: parsed.reportType,
+      before: null,
+      after: {
+        reportType: parsed.reportType,
+        timeRange: parsed.timeRange,
+      },
+      now: Date.now(),
+    });
+  }
+  return success(c, report);
+});
+
+ownerAnalyticsRoutes.get('/reports/revenue/access-logs', requireActor('OWNER'), async (c) => {
+  const storeId = c.get('actor').storeId!;
+  const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const rows = await new AuditRepository(c.env.DB).listRevenueReportViews(storeId, sevenDaysAgo);
+  const logs: RevenueReportAccessLogDto[] = rows.map((row) => {
+    let details: { reportType?: RevenueReportType; timeRange?: RevenueReportTimeRange } = {};
+    try {
+      details = JSON.parse(row.afterJson ?? '{}') as typeof details;
+    } catch {
+      // Keep legacy or malformed audit entries visible with safe defaults.
+    }
+    return {
+      id: row.id,
+      actorUserId: row.actorUserId,
+      actorName: row.actorName,
+      deviceName: row.deviceName,
+      reportType: details.reportType ?? 'OVERVIEW',
+      timeRange: details.timeRange ?? 'today',
+      viewedAt: row.createdAt,
+    };
+  });
+  return success(c, logs);
+});
+
+ownerAnalyticsRoutes.get('/reports/staff', requireActor('OWNER'), async (c) => {
+  const query = c.req.query();
+  const parsed = staffReportQuerySchema.parse({
+    timeRange: query['timeRange'] ?? 'this_month',
+    dateFrom: query['dateFrom'] ?? null,
+    dateTo: query['dateTo'] ?? null,
+  });
+  return success(
+    c,
+    await new OwnerStaffReportService(c.env).getStaffReport(c.get('actor').storeId!, parsed),
+  );
 });
 
 ownerAnalyticsRoutes.post(

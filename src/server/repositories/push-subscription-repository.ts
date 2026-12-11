@@ -108,14 +108,15 @@ export class PushSubscriptionRepository {
           (? = 'CALL_STAFF' AND COALESCE(sns.notify_call_staff, 1) = 1) OR
           (? = 'CHECKOUT_REQUEST' AND COALESCE(sns.notify_checkout_request, 1) = 1) OR
           (? = 'TABLE_OPEN_REQUEST' AND COALESCE(sns.notify_table_open_request, 1) = 1) OR
-          (? IN ('PRINT_COMPLETED', 'PRINT_FAILED', 'PRINT_UNCERTAIN') AND COALESCE(sns.notify_print_status, 1) = 1)
+          (? IN ('PRINT_COMPLETED', 'PRINT_FAILED', 'PRINT_UNCERTAIN') AND COALESCE(sns.notify_print_status, 1) = 1) OR
+          (? = 'STAFF_BROADCAST')
         )
         AND (
           COALESCE(sns.only_active_sessions, 1) = 0
           OR s.id IS NOT NULL
         )
     `;
-    const params: unknown[] = [now, now, storeId, kind, kind, kind, kind, kind, kind];
+    const params: unknown[] = [now, now, storeId, kind, kind, kind, kind, kind, kind, kind];
     if (excludeDeviceId) {
       query += ` AND (ps.device_id IS NULL OR ps.device_id != ?)`;
       params.push(excludeDeviceId);

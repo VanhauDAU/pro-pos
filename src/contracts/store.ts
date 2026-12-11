@@ -37,6 +37,7 @@ export interface StoreLocationConfig {
 }
 
 export const updateStoreSettingsSchema = z.object({
+  posTheme: z.enum(['default', 'christmas']).optional(),
   name: z.string().trim().min(1).max(160),
   phone: z
     .string()

@@ -27,6 +27,7 @@ import {
   Checkbox,
   Col,
   Divider,
+  Dropdown,
   Empty,
   Form,
   Input,
@@ -45,7 +46,7 @@ import {
   Typography,
   message,
 } from 'antd';
-import type { TableColumnsType } from 'antd';
+import type { MenuProps, TableColumnsType } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
@@ -98,6 +99,7 @@ interface ProductVariant {
   salePriceVnd: number | null;
   costPriceVnd: number;
   promptPrice: number | boolean;
+  mediaId?: string | null;
 }
 
 interface SpecialWindow {
@@ -147,6 +149,7 @@ interface ProductFormValues {
     salePriceVnd: number | null;
     costPriceVnd: number;
     promptPrice: boolean;
+    mediaId?: string | null;
   }>;
   basePriceVnd?: number;
   baseDurationValue?: number;
@@ -1062,6 +1065,12 @@ export function OwnerProductFormPage({
   const [unitSearch, setUnitSearch] = useState('');
   const [inlineUnitName, setInlineUnitName] = useState('');
   const [creatingUnit, setCreatingUnit] = useState(false);
+  const uploadTargetRef = useRef<'product' | { variantIndex: number }>('product');
+  const [, setUploadTargetState] = useState<'product' | { variantIndex: number }>('product');
+  const setUploadTarget = (target: 'product' | { variantIndex: number }) => {
+    uploadTargetRef.current = target;
+    setUploadTargetState(target);
+  };
   const [unitSelectOpen, setUnitSelectOpen] = useState(false);
 
   const isEdit = Boolean(productId);
@@ -1378,6 +1387,7 @@ export function OwnerProductFormPage({
         salePriceVnd: variant.salePriceVnd,
         costPriceVnd: variant.costPriceVnd,
         promptPrice: Boolean(variant.promptPrice),
+        mediaId: variant.mediaId ?? null,
       })),
       calculationMode: product.pricing?.calculationMode ?? 'ACTUAL_TIME',
       roundingUnitVnd: product.pricing?.roundingUnitVnd ?? 1000,
@@ -1446,9 +1456,25 @@ export function OwnerProductFormPage({
       };
       if (!response.ok || !payload.data)
         throw new Error(payload.error?.message ?? 'Không thể tải ảnh.');
-      form.setFieldValue('mediaId', payload.data.id);
-      form.setFieldValue('avatarType', 'IMAGE');
-      messageApi.success('Đã tải ảnh đại diện lên Cloudflare R2.');
+      const currentTarget = uploadTargetRef.current;
+      if (currentTarget === 'product') {
+        form.setFieldValue('mediaId', payload.data.id);
+        form.setFieldValue('avatarType', 'IMAGE');
+        messageApi.success('Đã tải ảnh đại diện lên Cloudflare R2.');
+      } else {
+        const currentVariants = form.getFieldValue('variants') || [];
+        const nextVariants = [...currentVariants];
+        if (nextVariants[currentTarget.variantIndex]) {
+          nextVariants[currentTarget.variantIndex] = {
+            ...nextVariants[currentTarget.variantIndex],
+            mediaId: payload.data.id,
+          };
+          form.setFieldsValue({ variants: nextVariants });
+        } else {
+          form.setFieldValue(['variants', currentTarget.variantIndex, 'mediaId'], payload.data.id);
+        }
+        messageApi.success('Đã tải ảnh phiên bản lên Cloudflare R2.');
+      }
     } catch (error) {
       messageApi.error(errorMessage(error, 'Không thể tải ảnh đại diện.'));
     } finally {
@@ -1485,11 +1511,13 @@ export function OwnerProductFormPage({
                   salePriceVnd: number | null;
                   costPriceVnd: number;
                   promptPrice: boolean;
+                  mediaId?: string | null;
                 } = {
                   name: variant.name,
                   salePriceVnd: variant.promptPrice ? null : variant.salePriceVnd,
                   costPriceVnd: variant.costPriceVnd ?? 0,
                   promptPrice: Boolean(variant.promptPrice),
+                  mediaId: (values.variants?.length ?? 0) >= 2 ? (variant.mediaId ?? null) : null,
                 };
                 if (variant.id) item.id = variant.id;
                 return item;
@@ -1743,7 +1771,130 @@ export function OwnerProductFormPage({
                   {(fields, { add, remove }) => (
                     <div className="owner-variant-list">
                       {fields.map((field, index) => (
-                        <div className="owner-variant-row" key={field.key}>
+                        <div
+                          className={`owner-variant-row ${fields.length >= 2 ? 'owner-variant-row--has-image' : ''}`}
+                          key={field.key}
+                        >
+                          {fields.length >= 2 ? (
+                            <div className="owner-variant-col owner-variant-col--image">
+                              <Form.Item name={[field.name, 'mediaId']} hidden>
+                                <Input />
+                              </Form.Item>
+                              <Form.Item
+                                noStyle
+                                shouldUpdate={(previous, current) =>
+                                  previous.variants !== current.variants ||
+                                  previous.variants?.[field.name]?.mediaId !==
+                                    current.variants?.[field.name]?.mediaId
+                                }
+                              >
+                                {({ getFieldValue }) => {
+                                  const variantMediaId =
+                                    getFieldValue(['variants', field.name, 'mediaId']) ??
+                                    getFieldValue('variants')?.[field.name]?.mediaId ??
+                                    null;
+                                  const menuItems: MenuProps['items'] = [
+                                    {
+                                      key: 'upload',
+                                      icon: <UploadOutlined />,
+                                      label: 'Tải tệp từ máy',
+                                      onClick: () => {
+                                        setUploadTarget({ variantIndex: field.name });
+                                        fileInputRef.current?.click();
+                                      },
+                                    },
+                                    {
+                                      key: 'camera',
+                                      icon: <CameraOutlined />,
+                                      label: 'Chụp từ Camera',
+                                      onClick: () => {
+                                        setUploadTarget({ variantIndex: field.name });
+                                        setCameraModalOpen(true);
+                                      },
+                                    },
+                                    {
+                                      key: 'url',
+                                      icon: <LinkOutlined />,
+                                      label: 'Dán link URL',
+                                      onClick: () => {
+                                        setUploadTarget({ variantIndex: field.name });
+                                        setUrlModalOpen(true);
+                                      },
+                                    },
+                                    ...(variantMediaId
+                                      ? [
+                                          { type: 'divider' as const },
+                                          {
+                                            key: 'crop',
+                                            icon: <ScissorOutlined />,
+                                            label: 'Căn chỉnh khung',
+                                            onClick: () => {
+                                              setUploadTarget({ variantIndex: field.name });
+                                              setCropImageSrc(`/api/v1/media/${variantMediaId}`);
+                                              setCropperModalOpen(true);
+                                            },
+                                          },
+                                          {
+                                            key: 'remove',
+                                            danger: true,
+                                            icon: <DeleteOutlined />,
+                                            label: 'Gỡ ảnh phiên bản',
+                                            onClick: () => {
+                                              const currentVariants =
+                                                form.getFieldValue('variants') || [];
+                                              const nextVariants = [...currentVariants];
+                                              if (nextVariants[field.name]) {
+                                                nextVariants[field.name] = {
+                                                  ...nextVariants[field.name],
+                                                  mediaId: null,
+                                                };
+                                                form.setFieldsValue({ variants: nextVariants });
+                                              } else {
+                                                form.setFieldValue(
+                                                  ['variants', field.name, 'mediaId'],
+                                                  null,
+                                                );
+                                              }
+                                              messageApi.info('Đã gỡ ảnh phiên bản.');
+                                            },
+                                          },
+                                        ]
+                                      : []),
+                                  ];
+
+                                  return (
+                                    <div className="owner-variant-image-wrap">
+                                      <Dropdown menu={{ items: menuItems }} trigger={['click']}>
+                                        <div
+                                          className={`owner-variant-thumb-box ${variantMediaId ? 'has-image' : 'is-empty'}`}
+                                          title={
+                                            variantMediaId
+                                              ? 'Bấm để đổi / chỉnh ảnh'
+                                              : 'Thêm ảnh phiên bản'
+                                          }
+                                        >
+                                          {variantMediaId ? (
+                                            <img
+                                              src={`/api/v1/media/${variantMediaId}`}
+                                              alt="Ảnh phiên bản"
+                                              className="owner-variant-thumb-img"
+                                            />
+                                          ) : (
+                                            <div className="owner-variant-thumb-empty">
+                                              <PictureOutlined style={{ fontSize: 16 }} />
+                                              <span style={{ fontSize: 10, lineHeight: 1 }}>
+                                                + Ảnh
+                                              </span>
+                                            </div>
+                                          )}
+                                        </div>
+                                      </Dropdown>
+                                    </div>
+                                  );
+                                }}
+                              </Form.Item>
+                            </div>
+                          ) : null}
                           <div className="owner-variant-col owner-variant-col--name">
                             <Form.Item
                               {...field}
@@ -1826,6 +1977,7 @@ export function OwnerProductFormPage({
                             salePriceVnd: 0,
                             costPriceVnd: 0,
                             promptPrice: false,
+                            mediaId: null,
                           })
                         }
                       >
@@ -2155,6 +2307,7 @@ export function OwnerProductFormPage({
                               onClick={() => {
                                 const currentMediaId = form.getFieldValue('mediaId');
                                 if (currentMediaId) {
+                                  setUploadTarget('product');
                                   setCropImageSrc(`/api/v1/media/${currentMediaId}`);
                                   setCropperModalOpen(true);
                                 }
@@ -2165,21 +2318,30 @@ export function OwnerProductFormPage({
                             <Button
                               icon={<CameraOutlined />}
                               disabled={uploading}
-                              onClick={() => setCameraModalOpen(true)}
+                              onClick={() => {
+                                setUploadTarget('product');
+                                setCameraModalOpen(true);
+                              }}
                             >
                               Chụp ảnh mới
                             </Button>
                             <Button
                               icon={<LinkOutlined />}
                               disabled={uploading}
-                              onClick={() => setUrlModalOpen(true)}
+                              onClick={() => {
+                                setUploadTarget('product');
+                                setUrlModalOpen(true);
+                              }}
                             >
                               Đổi từ URL
                             </Button>
                             <Button
                               icon={<UploadOutlined />}
                               disabled={uploading}
-                              onClick={() => fileInputRef.current?.click()}
+                              onClick={() => {
+                                setUploadTarget('product');
+                                fileInputRef.current?.click();
+                              }}
                             >
                               Đổi ảnh khác
                             </Button>
@@ -2216,61 +2378,36 @@ export function OwnerProductFormPage({
                               type="primary"
                               icon={<LinkOutlined />}
                               disabled={uploading}
-                              onClick={() => setUrlModalOpen(true)}
+                              onClick={() => {
+                                setUploadTarget('product');
+                                setUrlModalOpen(true);
+                              }}
                             >
                               Dán URL ảnh
                             </Button>
                             <Button
                               icon={<CameraOutlined />}
                               disabled={uploading}
-                              onClick={() => setCameraModalOpen(true)}
+                              onClick={() => {
+                                setUploadTarget('product');
+                                setCameraModalOpen(true);
+                              }}
                             >
                               Chụp từ Camera
                             </Button>
                             <Button
                               icon={<UploadOutlined />}
                               loading={uploading}
-                              onClick={() => fileInputRef.current?.click()}
+                              onClick={() => {
+                                setUploadTarget('product');
+                                fileInputRef.current?.click();
+                              }}
                             >
                               {uploading ? 'Đang tải...' : 'Tải tệp từ máy'}
                             </Button>
                           </div>
                         </div>
                       )}
-
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp"
-                        hidden
-                        disabled={uploading}
-                        onChange={(event) => {
-                          const file = event.target.files?.[0];
-                          if (file) {
-                            if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-                              messageApi.error('Chỉ hỗ trợ PNG, JPEG hoặc WebP.');
-                              return;
-                            }
-                            if (file.size > 10 * 1024 * 1024) {
-                              messageApi.error('Ảnh không được vượt quá 10 MB.');
-                              return;
-                            }
-                            const reader = new FileReader();
-                            reader.addEventListener(
-                              'load',
-                              (e) => {
-                                if (typeof e.target?.result === 'string') {
-                                  setCropImageSrc(e.target.result);
-                                  setCropperModalOpen(true);
-                                }
-                              },
-                              { once: true },
-                            );
-                            reader.readAsDataURL(file);
-                          }
-                          event.currentTarget.value = '';
-                        }}
-                      />
 
                       <Typography.Text
                         type="secondary"
@@ -2333,6 +2470,39 @@ export function OwnerProductFormPage({
                 }
               </Form.Item>
             </Card>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              hidden
+              disabled={uploading}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) {
+                  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+                    messageApi.error('Chỉ hỗ trợ PNG, JPEG hoặc WebP.');
+                    return;
+                  }
+                  if (file.size > 10 * 1024 * 1024) {
+                    messageApi.error('Ảnh không được vượt quá 10 MB.');
+                    return;
+                  }
+                  const reader = new FileReader();
+                  reader.addEventListener(
+                    'load',
+                    (e) => {
+                      if (typeof e.target?.result === 'string') {
+                        setCropImageSrc(e.target.result);
+                        setCropperModalOpen(true);
+                      }
+                    },
+                    { once: true },
+                  );
+                  reader.readAsDataURL(file);
+                }
+                event.currentTarget.value = '';
+              }}
+            />
             <CameraCaptureModal
               open={cameraModalOpen}
               onClose={() => setCameraModalOpen(false)}

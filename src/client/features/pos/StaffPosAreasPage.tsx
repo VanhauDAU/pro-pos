@@ -16,7 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router';
 
 import type { AppBootstrapResponse } from '@contracts/app-bootstrap';
-import type { PosOverviewSnapshot, PosOverviewTable } from '@contracts/pos';
+import type { PosOverviewOrder, PosOverviewSnapshot, PosOverviewTable } from '@contracts/pos';
 
 import { ApiError, apiRequest } from '@client/lib/api';
 import {
@@ -28,6 +28,8 @@ import { RealtimeProvider, useRealtime } from '@client/realtime/RealtimeProvider
 import { PushNotificationControl } from '@client/features/pwa/PushNotificationControl';
 
 import { PosAppSplash } from './PosAppSplash';
+import { PosThemeOverlay, usePosTheme } from './PosTheme';
+import { useLongPress } from './useLongPress';
 import {
   orderQuoteQueryOptions,
   overviewRefreshInterval,
@@ -175,6 +177,438 @@ function formatTableShortDuration(occupiedSince: number | null, now: number) {
     return `${hours}g ${minutes}p`;
   }
   return `${minutes}p`;
+}
+
+function StaffTakeawayCreateCard({ navigate }: { navigate: ReturnType<typeof useNavigate> }) {
+  const handleOpenOrder = useCallback(() => {
+    navigate('/pos/orders/new?type=TAKEAWAY', {
+      state: {
+        transitionTableId: 'takeaway-create',
+        transitionTableName: 'Mang về',
+        transitionTableStatus: 'TAKEAWAY',
+        transitionTotalVnd: 0,
+      },
+    });
+  }, [navigate]);
+
+  const handleQuickOrder = useCallback(() => {
+    startPosInteraction('order-shell');
+    startPosInteraction('order-verified');
+    startPosInteraction('product-picker');
+    navigate('/pos/orders/new?type=TAKEAWAY&view=products', {
+      state: {
+        transitionTableId: 'takeaway-create',
+        transitionTableName: 'Mang về',
+        transitionTableStatus: 'TAKEAWAY',
+        transitionTotalVnd: 0,
+        initialMobileView: 'PRODUCTS' as const,
+      },
+    });
+  }, [navigate]);
+
+  const { isPressing, handlers } = useLongPress({
+    onLongPress: handleQuickOrder,
+    onClick: handleOpenOrder,
+    pressDelayMs: 200,
+    onPointerDownStart: () => {
+      startPosInteraction('order-shell');
+      startPosInteraction('order-verified');
+    },
+  });
+
+  return (
+    <motion.button
+      transition={getTableInteractionTransition()}
+      type="button"
+      className={[
+        'staff-table-card staff-table-card--takeaway-create',
+        isPressing && 'staff-table-card--pressing',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+      onPointerDown={handlers.onPointerDown}
+      onPointerMove={handlers.onPointerMove}
+      onPointerUp={handlers.onPointerUp}
+      onPointerCancel={handlers.onPointerCancel}
+      onPointerLeave={handlers.onPointerLeave}
+      onContextMenu={handlers.onContextMenu}
+      onClick={handlers.onClick}
+      aria-label="Tạo đơn mang về mới. Nhấn để mở đơn, nhấn giữ để mở trang gọi món nhanh."
+      {...getTableInteractionProps()}
+    >
+      <div className="staff-table-card__press-indicator" aria-hidden="true" />
+      {isPressing ? (
+        <span className="staff-table-card__quick-hint" aria-hidden="true">
+          ⚡ Gọi món nhanh
+        </span>
+      ) : null}
+      <div className="staff-takeaway-create-header">
+        <svg
+          className="staff-takeaway-create-icon"
+          width="38"
+          height="25"
+          viewBox="0 0 114 74"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M39.9713 15.4421C40.1863 13.4832 41.8412 12 43.812 12H70.6703C72.641 12 74.2959 13.4832 74.511 15.4421L75.3526 23.1084H39.1296L39.9713 15.4421Z"
+            fill="#AACCF5"
+          />
+          <path
+            d="M32.7784 25.6388C33.1058 20.5556 37.3241 16.6003 42.4178 16.6003H71.5815C76.6752 16.6003 80.8935 20.5556 81.221 25.6388L83.0996 54.8034C83.3507 58.7007 80.2573 61.9997 76.352 61.9997H37.6474C33.742 61.9997 30.6487 58.7007 30.8997 54.8034L32.7784 25.6388Z"
+            fill="#81A7D5"
+          />
+          <mask
+            id="mask0_takeaway_card"
+            style={{ maskType: 'alpha' }}
+            maskUnits="userSpaceOnUse"
+            x="30"
+            y="16"
+            width="54"
+            height="46"
+          >
+            <path
+              d="M32.779 25.639C33.1064 20.5558 37.3247 16.6004 42.4184 16.6004H71.5821C76.6758 16.6004 80.8941 20.5558 81.2216 25.639L83.1002 54.8036C83.3513 58.7009 80.2579 61.9999 76.3526 61.9999H37.648C33.7426 61.9999 30.6493 58.7009 30.9003 54.8036L32.779 25.639Z"
+              fill="#6682A3"
+            />
+          </mask>
+          <g mask="url(#mask0_takeaway_card)">
+            <g filter="url(#filter0_takeaway_card)">
+              <ellipse
+                cx="40.2927"
+                cy="56.207"
+                rx="28.0486"
+                ry="28.6584"
+                fill="#C1DAF9"
+                fillOpacity="0.7"
+              />
+            </g>
+          </g>
+          <path
+            fillRule="evenodd"
+            clipRule="evenodd"
+            d="M46.376 25.0522C47.843 25.0522 49.0323 26.2415 49.0323 27.7085C49.0323 32.4318 52.763 36.1606 57.2428 36.1606C61.7227 36.1606 65.4534 32.4318 65.4534 27.7085C65.4534 26.2415 66.6427 25.0522 68.1097 25.0522C69.5768 25.0522 70.7661 26.2415 70.7661 27.7085C70.7661 35.2552 64.7663 41.4733 57.2428 41.4733C49.7194 41.4733 43.7196 35.2552 43.7196 27.7085C43.7196 26.2415 44.9089 25.0522 46.376 25.0522Z"
+            fill="url(#paint0_takeaway_card)"
+          />
+          <defs>
+            <filter
+              id="filter0_takeaway_card"
+              x="-16.7343"
+              y="-1.42981"
+              width="114.054"
+              height="115.274"
+              filterUnits="userSpaceOnUse"
+              colorInterpolationFilters="sRGB"
+            >
+              <feFlood floodOpacity="0" result="BackgroundImageFix" />
+              <feBlend mode="normal" in="SourceGraphic" in2="BackgroundImageFix" result="shape" />
+              <feGaussianBlur stdDeviation="14.4891" result="effect1_foregroundBlur" />
+            </filter>
+            <linearGradient
+              id="paint0_takeaway_card"
+              x1="57.2428"
+              y1="25.0522"
+              x2="57.2428"
+              y2="41.4733"
+              gradientUnits="userSpaceOnUse"
+            >
+              <stop stopColor="#D0DCF7" />
+              <stop offset="1" stopColor="#F4FEFF" />
+            </linearGradient>
+          </defs>
+        </svg>
+        <strong className="staff-takeaway-create-title">Mang về</strong>
+      </div>
+    </motion.button>
+  );
+}
+
+interface StaffTakeawayCardItemProps {
+  takeawayOrder: PosOverviewOrder;
+  index: number;
+  now: number;
+  navigate: ReturnType<typeof useNavigate>;
+  cancelHoverPrefetch: () => void;
+  prefetchOrderOnHoverIntent: (orderId: string) => void;
+  prefetchOrder: (orderId: string) => void;
+}
+
+function StaffTakeawayCardItem({
+  takeawayOrder,
+  index,
+  now,
+  navigate,
+  cancelHoverPrefetch,
+  prefetchOrderOnHoverIntent,
+  prefetchOrder,
+}: StaffTakeawayCardItemProps) {
+  const label = `Mang về ${String(index + 1).padStart(2, '0')}`;
+  const takeawayTransitionId = `takeaway-${takeawayOrder.id}`;
+
+  const navState = useMemo(
+    () => ({
+      transitionTableId: takeawayTransitionId,
+      transitionTableName: label,
+      transitionTableStatus: 'TAKEAWAY',
+      transitionTotalVnd: takeawayOrder.totalVnd ?? 0,
+    }),
+    [takeawayTransitionId, label, takeawayOrder.totalVnd],
+  );
+
+  const handleOpenOrder = useCallback(() => {
+    navigate(`/pos/orders/${takeawayOrder.id}`, { state: navState });
+  }, [navigate, navState, takeawayOrder.id]);
+
+  const handleQuickOrder = useCallback(() => {
+    startPosInteraction('order-shell');
+    startPosInteraction('order-verified');
+    startPosInteraction('product-picker');
+    navigate(`/pos/orders/${takeawayOrder.id}?view=products`, {
+      state: {
+        ...navState,
+        initialMobileView: 'PRODUCTS' as const,
+      },
+    });
+  }, [navigate, navState, takeawayOrder.id]);
+
+  const handlePointerDownStart = useCallback(() => {
+    startPosInteraction('order-shell');
+    startPosInteraction('order-verified');
+    cancelHoverPrefetch();
+    prefetchOrder(takeawayOrder.id);
+  }, [cancelHoverPrefetch, prefetchOrder, takeawayOrder.id]);
+
+  const { isPressing, handlers } = useLongPress({
+    onLongPress: handleQuickOrder,
+    onClick: handleOpenOrder,
+    pressDelayMs: 200,
+    onPointerDownStart: handlePointerDownStart,
+  });
+
+  return (
+    <motion.button
+      transition={getTableInteractionTransition()}
+      type="button"
+      className={[
+        'staff-table-card staff-table-card--occupied',
+        isPressing && 'staff-table-card--pressing',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+      onPointerEnter={() => prefetchOrderOnHoverIntent(takeawayOrder.id)}
+      onPointerLeave={(e) => {
+        cancelHoverPrefetch();
+        handlers.onPointerLeave(e);
+      }}
+      onPointerDown={handlers.onPointerDown}
+      onPointerMove={handlers.onPointerMove}
+      onPointerUp={handlers.onPointerUp}
+      onPointerCancel={handlers.onPointerCancel}
+      onContextMenu={handlers.onContextMenu}
+      onClick={handlers.onClick}
+      onFocus={() => prefetchOrder(takeawayOrder.id)}
+      aria-label={`${label} - Mang về. Nhấn để mở đơn, nhấn giữ để mở trang gọi món nhanh.`}
+      {...getTableInteractionProps()}
+    >
+      <div className="staff-table-card__press-indicator" aria-hidden="true" />
+      {isPressing ? (
+        <span className="staff-table-card__quick-hint" aria-hidden="true">
+          ⚡ Gọi món nhanh
+        </span>
+      ) : null}
+      <CardUpdateFlash
+        signature={`${takeawayOrder.totalVnd ?? 0}|${takeawayOrder.itemCount ?? 0}`}
+      />
+      <div className="staff-table-card__header">
+        <strong className="staff-table-card__name">{label}</strong>
+        <span className="staff-table-card__occupied-badge">Mang về</span>
+      </div>
+      <div className="staff-table-card__body">
+        <div className="staff-table-card__meta">
+          <span>{formatTableShortDuration(takeawayOrder.openedAt, now)}</span>
+          <span className="staff-table-card__dot">•</span>
+          <span className="staff-table-card__dish-badge">
+            <img
+              src={dishIcon}
+              alt=""
+              className="staff-table-card__dish-icon"
+              width={14}
+              height={14}
+              loading="lazy"
+              decoding="async"
+            />
+            <AnimatedInlineText value={`${takeawayOrder.itemCount ?? 0} món`} />
+          </span>
+        </div>
+        <div>
+          <AnimatedMoney value={takeawayOrder.totalVnd ?? 0} />
+        </div>
+      </div>
+    </motion.button>
+  );
+}
+
+interface StaffTableCardItemProps {
+  table: PosTable;
+  now: number;
+  navigate: ReturnType<typeof useNavigate>;
+  cancelHoverPrefetch: () => void;
+  prefetchOrderOnHoverIntent: (orderId: string) => void;
+  prefetchOrder: (orderId: string) => void;
+}
+
+function StaffTableCardItem({
+  table,
+  now,
+  navigate,
+  cancelHoverPrefetch,
+  prefetchOrderOnHoverIntent,
+  prefetchOrder,
+}: StaffTableCardItemProps) {
+  const isOccupied = table.status === 'OCCUPIED';
+  const isPaused = table.timeSessionStatus === 'PAUSED';
+  const tableTransitionId = table.id;
+
+  const navState = useMemo(
+    () => ({
+      transitionTableId: tableTransitionId,
+      transitionTableName: table.name,
+      transitionTableStatus: table.status,
+      transitionIsPaused: isPaused,
+      transitionTotalVnd: table.totalVnd ?? 0,
+      transitionAreaName: table.areaName,
+      transitionOccupiedSince: table.occupiedSince,
+      transitionItemCount: table.itemCount ?? 0,
+      transitionGuestCount: table.guestCount ?? 0,
+    }),
+    [
+      tableTransitionId,
+      table.name,
+      table.status,
+      isPaused,
+      table.totalVnd,
+      table.areaName,
+      table.occupiedSince,
+      table.itemCount,
+      table.guestCount,
+    ],
+  );
+
+  const handleOpenOrder = useCallback(() => {
+    if (table.activeOrderId) {
+      navigate(`/pos/orders/${table.activeOrderId}`, { state: navState });
+    } else {
+      navigate(`/pos/orders/new?tableId=${table.id}`, { state: navState });
+    }
+  }, [navigate, navState, table.activeOrderId, table.id]);
+
+  const handleQuickOrder = useCallback(() => {
+    startPosInteraction('order-shell');
+    startPosInteraction('order-verified');
+    startPosInteraction('product-picker');
+    const quickNavState = {
+      ...navState,
+      initialMobileView: 'PRODUCTS' as const,
+    };
+    if (table.activeOrderId) {
+      navigate(`/pos/orders/${table.activeOrderId}?view=products`, { state: quickNavState });
+    } else {
+      navigate(`/pos/orders/new?tableId=${table.id}&view=products`, { state: quickNavState });
+    }
+  }, [navigate, navState, table.activeOrderId, table.id]);
+
+  const handlePointerDownStart = useCallback(() => {
+    startPosInteraction('order-shell');
+    startPosInteraction('order-verified');
+    if (table.activeOrderId) {
+      cancelHoverPrefetch();
+      prefetchOrder(table.activeOrderId);
+    }
+  }, [cancelHoverPrefetch, prefetchOrder, table.activeOrderId]);
+
+  const { isPressing, handlers } = useLongPress({
+    onLongPress: handleQuickOrder,
+    onClick: handleOpenOrder,
+    pressDelayMs: 200,
+    onPointerDownStart: handlePointerDownStart,
+    disabled: table.status === 'DISABLED',
+  });
+
+  return (
+    <motion.button
+      transition={getTableInteractionTransition()}
+      type="button"
+      disabled={table.status === 'DISABLED'}
+      className={[
+        'staff-table-card',
+        `staff-table-card--${table.status.toLowerCase()}`,
+        isPaused && 'staff-table-card--paused',
+        isPressing && 'staff-table-card--pressing',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+      onPointerEnter={() => {
+        if (table.activeOrderId) prefetchOrderOnHoverIntent(table.activeOrderId);
+      }}
+      onPointerLeave={(e) => {
+        cancelHoverPrefetch();
+        handlers.onPointerLeave(e);
+      }}
+      onPointerDown={handlers.onPointerDown}
+      onPointerMove={handlers.onPointerMove}
+      onPointerUp={handlers.onPointerUp}
+      onPointerCancel={handlers.onPointerCancel}
+      onContextMenu={handlers.onContextMenu}
+      onClick={handlers.onClick}
+      onFocus={() => {
+        if (table.activeOrderId) prefetchOrder(table.activeOrderId);
+      }}
+      aria-label={`${table.name} - ${isOccupied ? 'Đang sử dụng' : 'Bàn trống'}. Nhấn để mở đơn, nhấn giữ để mở trang gọi món nhanh.`}
+      {...getTableInteractionProps()}
+    >
+      <div className="staff-table-card__press-indicator" aria-hidden="true" />
+      {isPressing ? (
+        <span className="staff-table-card__quick-hint" aria-hidden="true">
+          ⚡ Gọi món nhanh
+        </span>
+      ) : null}
+      <CardUpdateFlash
+        signature={`${table.status}|${table.timeSessionStatus ?? ''}|${table.totalVnd ?? 0}|${table.itemCount ?? 0}|${table.activeOrderId ?? ''}`}
+      />
+      <div className="staff-table-card__header">
+        <strong className="staff-table-card__name">{table.name}</strong>
+        {isOccupied && isPaused ? (
+          <span className="staff-table-card__paused-badge">
+            <PauseCircleOutlined /> Tạm dừng
+          </span>
+        ) : null}
+      </div>
+      {isOccupied ? (
+        <div className="staff-table-card__body">
+          <div className="staff-table-card__meta">
+            <span>{formatTableShortDuration(table.occupiedSince, now)}</span>
+            <span className="staff-table-card__dot">•</span>
+            <span className="staff-table-card__dish-badge">
+              <img
+                src={dishIcon}
+                alt=""
+                className="staff-table-card__dish-icon"
+                width={14}
+                height={14}
+                loading="lazy"
+                decoding="async"
+              />
+              <AnimatedInlineText value={`${table.itemCount ?? 0} món`} />
+            </span>
+          </div>
+          <div>
+            <AnimatedMoney value={table.totalVnd ?? 0} />
+          </div>
+        </div>
+      ) : null}
+    </motion.button>
+  );
 }
 
 function AreasPage() {
@@ -643,271 +1077,39 @@ function AreasPage() {
         {isTakeaway ? (
           <div className="staff-table-grid">
             {/* Card Tạo đơn mang về mới (luôn hiển thị, giống mẫu ảnh) */}
-            {status !== 'OCCUPIED' ? (
-              <motion.button
-                transition={getTableInteractionTransition()}
-                type="button"
-                className="staff-table-card staff-table-card--takeaway-create"
-                {...getTableInteractionProps()}
-                onClick={() => {
-                  navigate('/pos/orders/new?type=TAKEAWAY', {
-                    state: {
-                      transitionTableId: 'takeaway-create',
-                      transitionTableName: 'Mang về',
-                    },
-                  });
-                }}
-              >
-                <div className="staff-takeaway-create-header">
-                  <svg
-                    className="staff-takeaway-create-icon"
-                    width="38"
-                    height="25"
-                    viewBox="0 0 114 74"
-                    fill="none"
-                    xmlns="http://www.w3.org/2000/svg"
-                  >
-                    <path
-                      d="M39.9713 15.4421C40.1863 13.4832 41.8412 12 43.812 12H70.6703C72.641 12 74.2959 13.4832 74.511 15.4421L75.3526 23.1084H39.1296L39.9713 15.4421Z"
-                      fill="#AACCF5"
-                    />
-                    <path
-                      d="M32.7784 25.6388C33.1058 20.5556 37.3241 16.6003 42.4178 16.6003H71.5815C76.6752 16.6003 80.8935 20.5556 81.221 25.6388L83.0996 54.8034C83.3507 58.7007 80.2573 61.9997 76.352 61.9997H37.6474C33.742 61.9997 30.6487 58.7007 30.8997 54.8034L32.7784 25.6388Z"
-                      fill="#81A7D5"
-                    />
-                    <mask
-                      id="mask0_takeaway_card"
-                      style={{ maskType: 'alpha' }}
-                      maskUnits="userSpaceOnUse"
-                      x="30"
-                      y="16"
-                      width="54"
-                      height="46"
-                    >
-                      <path
-                        d="M32.779 25.639C33.1064 20.5558 37.3247 16.6004 42.4184 16.6004H71.5821C76.6758 16.6004 80.8941 20.5558 81.2216 25.639L83.1002 54.8036C83.3513 58.7009 80.2579 61.9999 76.3526 61.9999H37.648C33.7426 61.9999 30.6493 58.7009 30.9003 54.8036L32.779 25.639Z"
-                        fill="#6682A3"
-                      />
-                    </mask>
-                    <g mask="url(#mask0_takeaway_card)">
-                      <g filter="url(#filter0_takeaway_card)">
-                        <ellipse
-                          cx="40.2927"
-                          cy="56.207"
-                          rx="28.0486"
-                          ry="28.6584"
-                          fill="#C1DAF9"
-                          fillOpacity="0.7"
-                        />
-                      </g>
-                    </g>
-                    <path
-                      fillRule="evenodd"
-                      clipRule="evenodd"
-                      d="M46.376 25.0522C47.843 25.0522 49.0323 26.2415 49.0323 27.7085C49.0323 32.4318 52.763 36.1606 57.2428 36.1606C61.7227 36.1606 65.4534 32.4318 65.4534 27.7085C65.4534 26.2415 66.6427 25.0522 68.1097 25.0522C69.5768 25.0522 70.7661 26.2415 70.7661 27.7085C70.7661 35.2552 64.7663 41.4733 57.2428 41.4733C49.7194 41.4733 43.7196 35.2552 43.7196 27.7085C43.7196 26.2415 44.9089 25.0522 46.376 25.0522Z"
-                      fill="url(#paint0_takeaway_card)"
-                    />
-                    <defs>
-                      <filter
-                        id="filter0_takeaway_card"
-                        x="-16.7343"
-                        y="-1.42981"
-                        width="114.054"
-                        height="115.274"
-                        filterUnits="userSpaceOnUse"
-                        colorInterpolationFilters="sRGB"
-                      >
-                        <feFlood floodOpacity="0" result="BackgroundImageFix" />
-                        <feBlend
-                          mode="normal"
-                          in="SourceGraphic"
-                          in2="BackgroundImageFix"
-                          result="shape"
-                        />
-                        <feGaussianBlur
-                          stdDeviation="14.4892"
-                          result="effect1_foregroundBlur_9518_135563"
-                        />
-                      </filter>
-                      <linearGradient
-                        id="paint0_takeaway_card"
-                        x1="57.2428"
-                        y1="25.0522"
-                        x2="57.2428"
-                        y2="35.6776"
-                        gradientUnits="userSpaceOnUse"
-                      >
-                        <stop stopColor="#D0DCF7" />
-                        <stop offset="1" stopColor="#F4FEFF" />
-                      </linearGradient>
-                    </defs>
-                  </svg>
-                  <strong className="staff-takeaway-create-title">Mang về</strong>
-                </div>
-              </motion.button>
-            ) : null}
+            {status !== 'OCCUPIED' ? <StaffTakeawayCreateCard navigate={navigate} /> : null}
 
             {/* Các đơn mang về đang hoạt động ("Mang về 01", "Mang về 02", ...) */}
             {status !== 'AVAILABLE'
-              ? activeTakeaways.map((takeawayOrder, index) => {
-                  const label = `Mang về ${String(index + 1).padStart(2, '0')}`;
-                  const takeawayTransitionId = `takeaway-${takeawayOrder.id}`;
-
-                  return (
-                    <motion.button
-                      transition={getTableInteractionTransition()}
-                      type="button"
-                      key={takeawayOrder.id}
-                      className="staff-table-card staff-table-card--occupied"
-                      onPointerEnter={() => prefetchOrderOnHoverIntent(takeawayOrder.id)}
-                      onPointerLeave={cancelHoverPrefetch}
-                      onPointerDown={() => {
-                        startPosInteraction('order-shell');
-                        startPosInteraction('order-verified');
-                        cancelHoverPrefetch();
-                        prefetchOrder(takeawayOrder.id);
-                      }}
-                      onFocus={() => prefetchOrder(takeawayOrder.id)}
-                      {...getTableInteractionProps()}
-                      onClick={() => {
-                        navigate(`/pos/orders/${takeawayOrder.id}`, {
-                          state: {
-                            transitionTableId: takeawayTransitionId,
-                            transitionTableName: label,
-                            transitionTableStatus: 'TAKEAWAY',
-                            transitionTotalVnd: takeawayOrder.totalVnd ?? 0,
-                          },
-                        });
-                      }}
-                    >
-                      <CardUpdateFlash
-                        signature={`${takeawayOrder.totalVnd ?? 0}|${takeawayOrder.itemCount ?? 0}`}
-                      />
-                      <div className="staff-table-card__header">
-                        <strong className="staff-table-card__name">{label}</strong>
-                        <span className="staff-table-card__occupied-badge">Mang về</span>
-                      </div>
-                      <div className="staff-table-card__body">
-                        <div className="staff-table-card__meta">
-                          <span>{formatTableShortDuration(takeawayOrder.openedAt, now)}</span>
-                          <span className="staff-table-card__dot">•</span>
-                          <span className="staff-table-card__dish-badge">
-                            <img
-                              src={dishIcon}
-                              alt=""
-                              className="staff-table-card__dish-icon"
-                              width={14}
-                              height={14}
-                              loading="lazy"
-                              decoding="async"
-                            />
-                            <AnimatedInlineText value={`${takeawayOrder.itemCount ?? 0} món`} />
-                          </span>
-                        </div>
-                        <div>
-                          <AnimatedMoney value={takeawayOrder.totalVnd ?? 0} />
-                        </div>
-                      </div>
-                    </motion.button>
-                  );
-                })
+              ? activeTakeaways.map((takeawayOrder, index) => (
+                  <StaffTakeawayCardItem
+                    key={takeawayOrder.id}
+                    takeawayOrder={takeawayOrder}
+                    index={index}
+                    now={now}
+                    navigate={navigate}
+                    cancelHoverPrefetch={cancelHoverPrefetch}
+                    prefetchOrderOnHoverIntent={prefetchOrderOnHoverIntent}
+                    prefetchOrder={prefetchOrder}
+                  />
+                ))
               : null}
           </div>
         ) : visibleTables.length === 0 ? (
           <Empty description="Khu vực chưa có bàn phù hợp" style={{ padding: '60px 0' }} />
         ) : (
           <div className="staff-table-grid">
-            {visibleTables.map((table) => {
-              const isOccupied = table.status === 'OCCUPIED';
-              const isPaused = table.timeSessionStatus === 'PAUSED';
-
-              const tableTransitionId = table.id;
-
-              return (
-                <motion.button
-                  transition={getTableInteractionTransition()}
-                  type="button"
-                  key={table.id}
-                  disabled={table.status === 'DISABLED'}
-                  className={[
-                    'staff-table-card',
-                    `staff-table-card--${table.status.toLowerCase()}`,
-                    isPaused && 'staff-table-card--paused',
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                  onPointerEnter={() => {
-                    if (table.activeOrderId) prefetchOrderOnHoverIntent(table.activeOrderId);
-                  }}
-                  onPointerLeave={cancelHoverPrefetch}
-                  onPointerDown={() => {
-                    startPosInteraction('order-shell');
-                    startPosInteraction('order-verified');
-                    if (table.activeOrderId) {
-                      cancelHoverPrefetch();
-                      prefetchOrder(table.activeOrderId);
-                    }
-                  }}
-                  onFocus={() => {
-                    if (table.activeOrderId) prefetchOrder(table.activeOrderId);
-                  }}
-                  {...getTableInteractionProps()}
-                  onClick={() => {
-                    const navState = {
-                      transitionTableId: tableTransitionId,
-                      transitionTableName: table.name,
-                      transitionTableStatus: table.status,
-                      transitionIsPaused: isPaused,
-                      transitionTotalVnd: table.totalVnd ?? 0,
-                      transitionAreaName: table.areaName,
-                      transitionOccupiedSince: table.occupiedSince,
-                      transitionItemCount: table.itemCount ?? 0,
-                      transitionGuestCount: table.guestCount ?? 0,
-                    };
-                    if (table.activeOrderId) {
-                      navigate(`/pos/orders/${table.activeOrderId}`, { state: navState });
-                    } else {
-                      navigate(`/pos/orders/new?tableId=${table.id}`, { state: navState });
-                    }
-                  }}
-                >
-                  <CardUpdateFlash
-                    signature={`${table.status}|${table.timeSessionStatus ?? ''}|${table.totalVnd ?? 0}|${table.itemCount ?? 0}|${table.activeOrderId ?? ''}`}
-                  />
-                  <div className="staff-table-card__header">
-                    <strong className="staff-table-card__name">{table.name}</strong>
-                    {isOccupied && isPaused ? (
-                      <span className="staff-table-card__paused-badge">
-                        <PauseCircleOutlined /> Tạm dừng
-                      </span>
-                    ) : null}
-                  </div>
-                  {isOccupied ? (
-                    <div className="staff-table-card__body">
-                      <div className="staff-table-card__meta">
-                        <span>{formatTableShortDuration(table.occupiedSince, now)}</span>
-                        <span className="staff-table-card__dot">•</span>
-                        <span className="staff-table-card__dish-badge">
-                          <img
-                            src={dishIcon}
-                            alt=""
-                            className="staff-table-card__dish-icon"
-                            width={14}
-                            height={14}
-                            loading="lazy"
-                            decoding="async"
-                          />
-                          <AnimatedInlineText value={`${table.itemCount ?? 0} món`} />
-                        </span>
-                      </div>
-                      <div>
-                        <AnimatedMoney value={table.totalVnd ?? 0} />
-                      </div>
-                    </div>
-                  ) : null}
-                </motion.button>
-              );
-            })}
+            {visibleTables.map((table) => (
+              <StaffTableCardItem
+                key={table.id}
+                table={table}
+                now={now}
+                navigate={navigate}
+                cancelHoverPrefetch={cancelHoverPrefetch}
+                prefetchOrderOnHoverIntent={prefetchOrderOnHoverIntent}
+                prefetchOrder={prefetchOrder}
+              />
+            ))}
           </div>
         )}
 
@@ -953,6 +1155,7 @@ function AreasPage() {
 }
 
 function StaffPosAreasReady({ bootstrap }: { bootstrap: AppBootstrapResponse }) {
+  const posTheme = usePosTheme(bootstrap.pos?.context);
   const [notificationCenterOpen, setNotificationCenterOpen] = useState(false);
   const permissions = bootstrap.pos?.context.permissions ?? [];
   const canViewAreas = ['table.view', 'order.create', 'order.manage'].some((permission) =>
@@ -965,10 +1168,17 @@ function StaffPosAreasReady({ bootstrap }: { bootstrap: AppBootstrapResponse }) 
   }, [bootstrap.auth.csrfToken]);
 
   return (
-    <ConfigProvider theme={{ token: { colorPrimary: BRAND, borderRadius: 8 } }}>
+    <ConfigProvider
+      theme={{
+        token: { colorPrimary: posTheme === 'christmas' ? '#b4232f' : BRAND, borderRadius: 8 },
+      }}
+    >
       <RealtimeProvider>
         <PosNotificationsProvider>
-          <div className="staff-pos-shell">
+          <div
+            className={`staff-pos-shell${posTheme === 'christmas' ? ' staff-pos-shell--christmas' : ''}`}
+          >
+            <PosThemeOverlay theme={posTheme} />
             <PushNotificationControl csrfToken={bootstrap.auth.csrfToken} autoPrompt />
             <StaffHeader
               context={bootstrap.auth}

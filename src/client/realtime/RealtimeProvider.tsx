@@ -7,7 +7,7 @@ import {
   PosRealtimeClient,
   type RealtimeConnectionStatus,
 } from './client';
-import type { RealtimeEventV1 } from '@contracts/realtime';
+import type { RealtimeEventV1, RealtimeServerFrame } from '@contracts/realtime';
 
 import type { AuthContextResponse } from '@contracts/auth';
 
@@ -32,7 +32,11 @@ type RealtimeCoordinatorMessage =
   | { type: 'EVENTS'; events: RealtimeEventV1[] }
   | { type: 'PUSH_PROMPT_REQUESTED' }
   | { type: 'STAFF_PRESENCE'; userId: string; isOnline: boolean; lastSeenAt: number }
-  | { type: 'STAFF_PRESENCE_BATCH'; onlineUserIds: string[] };
+  | { type: 'STAFF_PRESENCE_BATCH'; onlineUserIds: string[] }
+  | {
+      type: 'STAFF_BROADCAST';
+      frame: Extract<RealtimeServerFrame, { type: 'staff_broadcast' }>;
+    };
 
 export function RealtimeProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
@@ -106,6 +110,9 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
       (onlineUserIds) => {
         if (leader) post({ type: 'STAFF_PRESENCE_BATCH', onlineUserIds });
       },
+      (staffBroadcastFrame) => {
+        if (leader) post({ type: 'STAFF_BROADCAST', frame: staffBroadcastFrame });
+      },
     );
 
     const receive = (message: RealtimeCoordinatorMessage) => {
@@ -120,7 +127,43 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
         client.applyOnlineUsers(message.onlineUserIds);
       }
       if (message.type === 'PUSH_PROMPT_REQUESTED') {
-        window.dispatchEvent(new CustomEvent('propos:request-push-prompt'));
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('propos:request-push-prompt'));
+        }
+      }
+      if (message.type === 'STAFF_BROADCAST') {
+        if (
+          typeof window !== 'undefined' &&
+          typeof window.dispatchEvent === 'function' &&
+          typeof CustomEvent !== 'undefined'
+        ) {
+          window.dispatchEvent(
+            new CustomEvent('propos:staff-broadcast', { detail: message.frame }),
+          );
+        }
+        if (message.frame.action === 'RESPONDED') {
+          void queryClient.invalidateQueries({
+            queryKey: ['owner-broadcasts'],
+            refetchType: 'active',
+          });
+          void queryClient.invalidateQueries({
+            queryKey: ['owner-broadcast-detail', message.frame.broadcastId],
+            refetchType: 'active',
+          });
+        } else {
+          void queryClient.invalidateQueries({
+            queryKey: ['pos-active-broadcast'],
+            refetchType: 'active',
+          });
+          void queryClient.invalidateQueries({
+            queryKey: ['owner-broadcasts'],
+            refetchType: 'active',
+          });
+          void queryClient.invalidateQueries({
+            queryKey: ['owner-broadcast-detail', message.frame.broadcastId],
+            refetchType: 'active',
+          });
+        }
       }
     };
 

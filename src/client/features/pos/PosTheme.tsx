@@ -1,11 +1,19 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { PosStaffContext } from '@contracts/pos';
-import { isChristmasSeason } from '@contracts/pos-theme';
+import { isChristmasTheme, resolvePosTheme, type PosTheme } from '@contracts/pos-theme';
 import { apiRequest } from '@client/lib/api';
-import './pos-theme.css';
+import { MutedOutlined, SoundOutlined } from '@ant-design/icons';
+import { Tooltip } from 'antd';
+import { FestiveScene } from './PosFestive';
+import {
+  festiveMusic,
+  festiveTrackFor,
+  useFestiveMusic,
+  useFestiveMusicEnabled,
+} from './festive-music';
 
-export function usePosTheme(context: PosStaffContext | undefined) {
+export function usePosTheme(context: PosStaffContext | undefined): PosTheme {
   const currentContext =
     useQuery({
       queryKey: ['pos-context'],
@@ -14,42 +22,58 @@ export function usePosTheme(context: PosStaffContext | undefined) {
       refetchInterval: 60_000,
     }).data ?? context;
   const [now, setNow] = useState(Date.now);
+  const theme = currentContext?.posTheme;
+  const expiresAt = currentContext?.posThemeExpiresAt;
   useEffect(() => {
-    if (currentContext?.posTheme !== 'christmas' || !currentContext.posThemeExpiresAt) return;
-    const remaining = currentContext.posThemeExpiresAt - Date.now();
+    if (!isChristmasTheme(theme) || !expiresAt) return;
+    const remaining = expiresAt - Date.now();
     if (remaining <= 0) return;
     const timer = window.setTimeout(
       () => setNow(Date.now()),
       Math.min(remaining + 20, 2_147_483_647),
     );
     return () => window.clearTimeout(timer);
-  }, [currentContext?.posTheme, currentContext?.posThemeExpiresAt, now]);
-  return currentContext?.posTheme === 'christmas' &&
-    (currentContext.posThemeExpiresAt ?? 0) > now &&
-    isChristmasSeason(now)
-    ? 'christmas'
-    : 'default';
+  }, [theme, expiresAt, now]);
+  return resolvePosTheme(theme, expiresAt, now);
 }
 
-const flakes = Array.from({ length: 28 }, (_, index) => index);
+export function posThemeShellClass(theme: PosTheme) {
+  return theme === 'default' ? '' : ` staff-pos-shell--festive staff-pos-shell--${theme}`;
+}
 
-export function PosThemeOverlay({ theme }: { theme: 'default' | 'christmas' }) {
-  if (theme !== 'christmas') return null;
+/**
+ * Decorative layer for the POS shell. `ground` puts the pine tree and Santa on top of the
+ * bottom navigation bar; pages without that bar (order editor, payment…) get lights and snow only,
+ * so nothing sits over their own action buttons.
+ */
+export function PosThemeOverlay({ theme, ground }: { theme: PosTheme; ground: boolean }) {
+  useFestiveMusic(theme);
+  return <FestiveScene theme={theme} ground={ground} />;
+}
+
+/** Per-device on/off switch for the theme's soft background music. */
+export function FestiveMusicToggle({ theme }: { theme: PosTheme }) {
+  const enabled = useFestiveMusicEnabled();
+  if (!festiveTrackFor(theme)) return null;
+  const label = enabled ? 'Tắt nhạc nền' : 'Bật nhạc nền';
   return (
-    <div className="pos-christmas-snow" aria-hidden="true">
-      {flakes.map((index) => (
-        <span
-          key={index}
-          style={{
-            left: `${(index * 37.7) % 100}%`,
-            animationDelay: `${-((index * 1.37) % 17)}s`,
-            animationDuration: `${10 + (index % 6) * 2}s`,
-            fontSize: `${8 + (index % 4) * 3}px`,
-          }}
-        >
-          ❄
-        </span>
-      ))}
-    </div>
+    <Tooltip title={label}>
+      <button
+        type="button"
+        className={`staff-pos-music-btn${enabled ? ' is-on' : ''}`}
+        aria-label={label}
+        aria-pressed={enabled}
+        onClick={() => festiveMusic.setEnabled(!enabled)}
+      >
+        {enabled ? <SoundOutlined /> : <MutedOutlined />}
+        {enabled ? (
+          <span className="staff-pos-music-btn__eq" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
+        ) : null}
+      </button>
+    </Tooltip>
   );
 }

@@ -28,7 +28,7 @@ import { RealtimeProvider, useRealtime } from '@client/realtime/RealtimeProvider
 import { PushNotificationControl } from '@client/features/pwa/PushNotificationControl';
 
 import { PosAppSplash } from './PosAppSplash';
-import { PosThemeOverlay, usePosTheme } from './PosTheme';
+import { FestiveMusicToggle, PosThemeOverlay, posThemeShellClass, usePosTheme } from './PosTheme';
 import { useLongPress } from './useLongPress';
 import {
   orderQuoteQueryOptions,
@@ -1168,20 +1168,15 @@ function StaffPosAreasReady({ bootstrap }: { bootstrap: AppBootstrapResponse }) 
   }, [bootstrap.auth.csrfToken]);
 
   return (
-    <ConfigProvider
-      theme={{
-        token: { colorPrimary: posTheme === 'christmas' ? '#b4232f' : BRAND, borderRadius: 8 },
-      }}
-    >
+    <ConfigProvider theme={{ token: { colorPrimary: BRAND, borderRadius: 8 } }}>
       <RealtimeProvider>
         <PosNotificationsProvider>
-          <div
-            className={`staff-pos-shell${posTheme === 'christmas' ? ' staff-pos-shell--christmas' : ''}`}
-          >
-            <PosThemeOverlay theme={posTheme} />
+          <div className={`staff-pos-shell${posThemeShellClass(posTheme)}`}>
+            <PosThemeOverlay theme={posTheme} ground />
             <PushNotificationControl csrfToken={bootstrap.auth.csrfToken} autoPrompt />
             <StaffHeader
               context={bootstrap.auth}
+              actionsSlot={<FestiveMusicToggle theme={posTheme} />}
               onOpenNotifications={() => setNotificationCenterOpen(true)}
             />
             <div className="staff-pos-main">

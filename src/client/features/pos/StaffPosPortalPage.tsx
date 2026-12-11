@@ -95,7 +95,9 @@ import {
   Suspense,
   type ReactNode,
   useCallback,
+  useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -1098,6 +1100,19 @@ function errorText(error: unknown) {
 
 function mutationHeaders(csrfToken: string) {
   return { 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID() };
+}
+
+/**
+ * Returns a function with a stable identity that always calls the latest `fn`.
+ * Lets memoized children (product rows/cards) skip re-rendering when the parent
+ * re-renders for unrelated reasons (clock ticks, typing, other rows changing).
+ */
+function useStableCallback<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const fnRef = useRef(fn);
+  useLayoutEffect(() => {
+    fnRef.current = fn;
+  });
+  return useCallback((...args: A) => fnRef.current(...args), []);
 }
 
 function useDebouncedValue<T>(value: T, delayMs: number): T {
@@ -4427,6 +4442,144 @@ const PosProductCard = memo(function PosProductCard({
   );
 });
 
+type MobilePickerProductItemProps = {
+  product: CatalogProduct;
+  isPriority: boolean;
+  effectiveCount: number;
+  committedCount: number;
+  onChoose: (product: CatalogProduct, event?: React.MouseEvent) => void;
+  onDecrement: (product: CatalogProduct, variant: CatalogVariant) => void;
+};
+
+// Memoized so a tap only re-renders the row whose quantity changed, not the whole menu.
+const MobilePickerProductItem = memo(function MobilePickerProductItem({
+  product,
+  isPriority,
+  effectiveCount,
+  committedCount,
+  onChoose,
+  onDecrement,
+}: MobilePickerProductItemProps) {
+  const prices = product.variants.map((v) => v.salePriceVnd).filter((p): p is number => p !== null);
+  const minPrice = prices.length > 0 ? Math.min(...prices) : null;
+  const maxPrice = prices.length > 0 ? Math.max(...prices) : null;
+
+  return (
+    <MobileProductRow
+      quantity={effectiveCount}
+      quantityLabel={formatDecimal(effectiveCount)}
+      productName={product.productName}
+    >
+      <button
+        type="button"
+        className="staff-product-compact-row__main"
+        onClick={(e) => onChoose(product, e)}
+        aria-label={`Chọn ${product.productName}`}
+      >
+        <div
+          className={`staff-product-compact-row__visual ${product.avatarType === 'IMAGE' && product.mediaId ? 'has-image' : 'has-color'}`}
+          style={{
+            background:
+              product.avatarType === 'IMAGE' && product.mediaId
+                ? undefined
+                : product.avatarColor || '#0975f7',
+          }}
+        >
+          {product.isPopular ? (
+            <span
+              className="staff-product-compact-row__hot-icon"
+              title="Bán chạy gần đây"
+              aria-label="Bán chạy gần đây"
+            >
+              <FireFilled aria-hidden="true" />
+            </span>
+          ) : null}
+          {product.avatarType === 'IMAGE' && product.mediaId ? (
+            <img
+              src={`/api/v1/media/${product.mediaId}`}
+              alt=""
+              loading={isPriority ? 'eager' : 'lazy'}
+              fetchPriority={isPriority ? 'high' : 'low'}
+              decoding="async"
+            />
+          ) : (
+            getProductInitials(product.productName)
+          )}
+        </div>
+
+        <div className="staff-product-compact-row__info">
+          <strong className="staff-product-compact-row__name">{product.productName}</strong>
+          <div className="staff-product-compact-row__meta">
+            {committedCount === 0 && effectiveCount > 0 ? (
+              <span className="staff-product-compact-row__new-badge">Mới thêm</span>
+            ) : null}
+            {product.variants.length > 1 ? (
+              <span className="staff-product-compact-row__variant-badge">
+                {product.variants.length} phiên bản
+              </span>
+            ) : product.unitName ? (
+              <span className="staff-product-compact-row__unit">{product.unitName}</span>
+            ) : null}
+          </div>
+          <b className="staff-product-compact-row__price">
+            {minPrice === null
+              ? 'Nhập giá'
+              : minPrice === maxPrice
+                ? `${formatMoney(minPrice)}${product.productType === 'WEIGHT' ? `/${getWeightUnit(product.unitName)}` : ''}`
+                : `Từ ${formatMoney(minPrice)}${product.productType === 'WEIGHT' ? `/${getWeightUnit(product.unitName)}` : ''}`}
+          </b>
+        </div>
+      </button>
+      <div className="staff-product-compact-row__action">
+        {effectiveCount > 0 &&
+        product.productType === 'QUANTITY' &&
+        product.variants.length === 1 ? (
+          <div className="staff-product-compact-stepper" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="staff-product-compact-stepper__btn minus"
+              onClick={(e) => {
+                e.stopPropagation();
+                const variant = product.variants[0];
+                if (variant) onDecrement(product, variant);
+              }}
+              aria-label={`Giảm ${product.productName}`}
+            >
+              −
+            </button>
+            <span key={effectiveCount} className="staff-product-compact-stepper__count">
+              {formatDecimal(effectiveCount)}
+            </span>
+            <button
+              type="button"
+              className="staff-product-compact-stepper__btn plus"
+              onClick={(e) => {
+                e.stopPropagation();
+                onChoose(product, e);
+              }}
+              aria-label={`Tăng ${product.productName}`}
+            >
+              +
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="staff-product-compact-add-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              onChoose(product, e);
+            }}
+            aria-label={`Thêm ${product.productName}`}
+          >
+            <PlusOutlined />
+          </button>
+        )}
+      </div>
+    </MobileProductRow>
+  );
+});
+
 const getDefaultCartWidth = () => {
   if (typeof window === 'undefined') return 560;
   return Math.max(420, Math.min(window.innerWidth - 380, Math.round(window.innerWidth * 0.4)));
@@ -5260,14 +5413,30 @@ function OrderEditor({
     }));
   }, [catalog.data]);
 
-  const normalizedCatalogSearch = normalizeCategoryName(catalogSearch);
-  const visibleCatalog = (catalog.data ?? []).filter((product) => {
-    const haystack = normalizeCategoryName(
-      `${product.productName} ${product.variants.map((variant) => variant.name).join(' ')}`,
-    );
-    const matchesSearch = haystack.includes(normalizedCatalogSearch);
-    return matchesSearch && (selectedCategory === 'ALL' || product.categoryId === selectedCategory);
-  });
+  // Typing stays responsive: the input renders immediately, the (heavier) list filter follows.
+  const deferredCatalogSearch = useDeferredValue(catalogSearch);
+  const catalogSearchIndex = useMemo(
+    () =>
+      new Map(
+        (catalog.data ?? []).map((product) => [
+          product.productId,
+          normalizeCategoryName(
+            `${product.productName} ${product.variants.map((variant) => variant.name).join(' ')}`,
+          ),
+        ]),
+      ),
+    [catalog.data],
+  );
+  const visibleCatalog = useMemo(() => {
+    const normalizedCatalogSearch = normalizeCategoryName(deferredCatalogSearch);
+    return (catalog.data ?? []).filter((product) => {
+      const haystack = catalogSearchIndex.get(product.productId) ?? '';
+      const matchesSearch = haystack.includes(normalizedCatalogSearch);
+      return (
+        matchesSearch && (selectedCategory === 'ALL' || product.categoryId === selectedCategory)
+      );
+    });
+  }, [catalog.data, catalogSearchIndex, deferredCatalogSearch, selectedCategory]);
   const visibleCatalogGroups = useMemo(() => {
     const groups: Array<{
       categoryId: string | null;
@@ -5408,6 +5577,32 @@ function OrderEditor({
       .reduce((sum, line) => sum + line.quantityMilli, 0);
     return savedQuantity + draftQuantity;
   };
+
+  const pickerQuantityIndex = useMemo(() => {
+    const effectiveMilliByVariant = new Map<string, number>();
+    const committedCountByProduct = new Map<string, number>();
+    for (const item of quote.data?.items ?? []) {
+      if (item.promotionGift) continue;
+      const key = `${item.productId}\u0000${item.variantId}`;
+      effectiveMilliByVariant.set(
+        key,
+        (effectiveMilliByVariant.get(key) ?? 0) +
+          (modifiedItemQuantities[item.id] ?? item.quantityMilli),
+      );
+      committedCountByProduct.set(
+        item.productId,
+        (committedCountByProduct.get(item.productId) ?? 0) + item.quantityMilli / 1000,
+      );
+    }
+    for (const line of draftLines) {
+      const key = `${line.product.productId}\u0000${line.variant.id}`;
+      effectiveMilliByVariant.set(
+        key,
+        (effectiveMilliByVariant.get(key) ?? 0) + line.quantityMilli,
+      );
+    }
+    return { effectiveMilliByVariant, committedCountByProduct };
+  }, [draftLines, modifiedItemQuantities, quote.data?.items]);
 
   const decrementVariant = (product: CatalogProduct, variant: CatalogVariant) => {
     const draft = draftLines.findLast(
@@ -5618,6 +5813,8 @@ function OrderEditor({
     }
     chooseVariant(product, variant);
   };
+  const stableChooseProduct = useStableCallback(chooseProduct);
+  const stableDecrementVariant = useStableCallback(decrementVariant);
 
   const triggerFlyAnimation = (
     e: React.MouseEvent | HTMLElement,
@@ -7437,146 +7634,27 @@ function OrderEditor({
               ) : (
                 <div className="staff-product-compact-list">
                   {visibleCatalog.map((product, index) => {
-                    const prices = product.variants
-                      .map((v) => v.salePriceVnd)
-                      .filter((p): p is number => p !== null);
-                    const minPrice = prices.length > 0 ? Math.min(...prices) : null;
-                    const maxPrice = prices.length > 0 ? Math.max(...prices) : null;
                     const effectiveCount = product.variants.reduce(
                       (sum, variant) =>
-                        sum + effectiveVariantQuantityMilli(product.productId, variant.id) / 1000,
+                        sum +
+                        (pickerQuantityIndex.effectiveMilliByVariant.get(
+                          `${product.productId}\u0000${variant.id}`,
+                        ) ?? 0) /
+                          1000,
                       0,
                     );
-                    const committedCount = (quote.data?.items ?? [])
-                      .filter((item) => !item.promotionGift && item.productId === product.productId)
-                      .reduce((sum, item) => sum + item.quantityMilli / 1000, 0);
-
                     return (
-                      <MobileProductRow
+                      <MobilePickerProductItem
                         key={product.productId}
-                        quantity={effectiveCount}
-                        quantityLabel={formatDecimal(effectiveCount)}
-                        productName={product.productName}
-                      >
-                        <button
-                          type="button"
-                          className="staff-product-compact-row__main"
-                          onClick={(e) => chooseProduct(product, e)}
-                          aria-label={`Chọn ${product.productName}`}
-                        >
-                          <div
-                            className={`staff-product-compact-row__visual ${product.avatarType === 'IMAGE' && product.mediaId ? 'has-image' : 'has-color'}`}
-                            style={{
-                              background:
-                                product.avatarType === 'IMAGE' && product.mediaId
-                                  ? undefined
-                                  : product.avatarColor || '#0975f7',
-                            }}
-                          >
-                            {product.isPopular ? (
-                              <span
-                                className="staff-product-compact-row__hot-icon"
-                                title="Bán chạy gần đây"
-                                aria-label="Bán chạy gần đây"
-                              >
-                                <FireFilled aria-hidden="true" />
-                              </span>
-                            ) : null}
-                            {product.avatarType === 'IMAGE' && product.mediaId ? (
-                              <img
-                                src={`/api/v1/media/${product.mediaId}`}
-                                alt=""
-                                loading={index < 12 ? 'eager' : 'lazy'}
-                                fetchPriority={index < 12 ? 'high' : 'low'}
-                                decoding="async"
-                              />
-                            ) : (
-                              getProductInitials(product.productName)
-                            )}
-                          </div>
-
-                          <div className="staff-product-compact-row__info">
-                            <strong className="staff-product-compact-row__name">
-                              {product.productName}
-                            </strong>
-                            <div className="staff-product-compact-row__meta">
-                              {committedCount === 0 && effectiveCount > 0 ? (
-                                <span className="staff-product-compact-row__new-badge">
-                                  Mới thêm
-                                </span>
-                              ) : null}
-                              {product.variants.length > 1 ? (
-                                <span className="staff-product-compact-row__variant-badge">
-                                  {product.variants.length} phiên bản
-                                </span>
-                              ) : product.unitName ? (
-                                <span className="staff-product-compact-row__unit">
-                                  {product.unitName}
-                                </span>
-                              ) : null}
-                            </div>
-                            <b className="staff-product-compact-row__price">
-                              {minPrice === null
-                                ? 'Nhập giá'
-                                : minPrice === maxPrice
-                                  ? `${formatMoney(minPrice)}${product.productType === 'WEIGHT' ? `/${getWeightUnit(product.unitName)}` : ''}`
-                                  : `Từ ${formatMoney(minPrice)}${product.productType === 'WEIGHT' ? `/${getWeightUnit(product.unitName)}` : ''}`}
-                            </b>
-                          </div>
-                        </button>
-                        <div className="staff-product-compact-row__action">
-                          {effectiveCount > 0 &&
-                          product.productType === 'QUANTITY' &&
-                          product.variants.length === 1 ? (
-                            <div
-                              className="staff-product-compact-stepper"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                type="button"
-                                className="staff-product-compact-stepper__btn minus"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  const variant = product.variants[0];
-                                  if (variant) decrementVariant(product, variant);
-                                }}
-                                aria-label={`Giảm ${product.productName}`}
-                              >
-                                −
-                              </button>
-                              <span
-                                key={effectiveCount}
-                                className="staff-product-compact-stepper__count"
-                              >
-                                {formatDecimal(effectiveCount)}
-                              </span>
-                              <button
-                                type="button"
-                                className="staff-product-compact-stepper__btn plus"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  chooseProduct(product, e);
-                                }}
-                                aria-label={`Tăng ${product.productName}`}
-                              >
-                                +
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              className="staff-product-compact-add-btn"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                chooseProduct(product, e);
-                              }}
-                              aria-label={`Thêm ${product.productName}`}
-                            >
-                              <PlusOutlined />
-                            </button>
-                          )}
-                        </div>
-                      </MobileProductRow>
+                        product={product}
+                        isPriority={index < 12}
+                        effectiveCount={effectiveCount}
+                        committedCount={
+                          pickerQuantityIndex.committedCountByProduct.get(product.productId) ?? 0
+                        }
+                        onChoose={stableChooseProduct}
+                        onDecrement={stableDecrementVariant}
+                      />
                     );
                   })}
                 </div>
@@ -8571,7 +8649,7 @@ function OrderEditor({
                             key={product.productId}
                             product={product}
                             isPriority={index < 12}
-                            onSelect={chooseProduct}
+                            onSelect={stableChooseProduct}
                           />
                         ))}
                       </div>
@@ -8585,7 +8663,7 @@ function OrderEditor({
                       key={product.productId}
                       product={product}
                       isPriority={index < 12}
-                      onSelect={chooseProduct}
+                      onSelect={stableChooseProduct}
                     />
                   ))}
                 </div>

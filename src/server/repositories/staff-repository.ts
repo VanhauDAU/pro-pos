@@ -51,6 +51,12 @@ export class StaffRepository {
         .bind(input.userId, input.username, input.email, input.displayName, input.now, input.now),
       this.db
         .prepare(
+          `INSERT INTO store_employee_usernames (store_id, username, user_id, created_at)
+           VALUES (?, ?, ?, ?)`,
+        )
+        .bind(input.storeId, input.username, input.userId, input.now),
+      this.db
+        .prepare(
           `INSERT INTO store_memberships (
             id, store_id, user_id, role_id, status, created_at, updated_at
           ) VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?)`,
@@ -75,7 +81,12 @@ export class StaffRepository {
           u.id, u.username, u.email, u.display_name AS displayName,
           CASE WHEN u.status = 'ACTIVE' AND sm.status = 'ACTIVE' THEN 'ACTIVE' ELSE 'DISABLED' END AS status,
           r.id AS roleId, r.name AS roleName,
-          group_concat(rp.permission_key) AS permissionKeys
+          group_concat(rp.permission_key) AS permissionKeys,
+          (
+            SELECT MAX(s.last_seen_at)
+            FROM auth_sessions s
+            WHERE s.user_id = u.id AND s.store_id = sm.store_id AND s.status = 'ACTIVE'
+          ) AS lastSeenAt
         FROM store_memberships sm
         JOIN users u ON u.id = sm.user_id
         JOIN roles r ON r.id = sm.role_id AND r.store_id = sm.store_id
@@ -85,7 +96,17 @@ export class StaffRepository {
         ORDER BY u.display_name COLLATE NOCASE`,
       )
       .bind(storeId)
-      .all();
+      .all<{
+        id: string;
+        username: string;
+        email: string | null;
+        displayName: string;
+        status: 'ACTIVE' | 'DISABLED';
+        roleId: string;
+        roleName: string;
+        permissionKeys: string | null;
+        lastSeenAt: number | null;
+      }>();
   }
 
   getEmployee(storeId: string, userId: string) {
@@ -94,7 +115,12 @@ export class StaffRepository {
         `SELECT
           u.id, u.username, u.email, u.display_name AS displayName, u.status AS userStatus,
           sm.status AS membershipStatus, r.id AS roleId, r.name AS roleName,
-          r.code AS roleCode
+          r.code AS roleCode,
+          (
+            SELECT MAX(s.last_seen_at)
+            FROM auth_sessions s
+            WHERE s.user_id = u.id AND s.store_id = sm.store_id AND s.status = 'ACTIVE'
+          ) AS lastSeenAt
          FROM store_memberships sm
          JOIN users u ON u.id = sm.user_id
          JOIN roles r ON r.id = sm.role_id AND r.store_id = sm.store_id
@@ -112,6 +138,7 @@ export class StaffRepository {
         roleId: string;
         roleName: string;
         roleCode: string;
+        lastSeenAt: number | null;
       }>();
   }
 
@@ -266,7 +293,7 @@ export class StaffRepository {
           `UPDATE pin_verifiers
            SET salt = ?, digest = ?,
                credential_version = credential_version + 1, updated_at = ?
-           WHERE store_id = ? AND user_id = ? AND session_kind = 'EMPLOYEE'`,
+           WHERE store_id = ? AND user_id = ?`,
         )
         .bind(input.salt, input.digest, input.now, input.storeId, input.userId),
       this.db
@@ -291,9 +318,10 @@ export class StaffRepository {
     return this.db
       .prepare(
         `UPDATE auth_sessions SET status = 'REVOKED', revoked_at = ?
-         WHERE store_id = ? AND user_id = ? AND session_kind = 'EMPLOYEE' AND status = 'ACTIVE'`,
+         WHERE store_id = ? AND user_id = ? AND session_kind = 'EMPLOYEE' AND status = 'ACTIVE'
+         RETURNING id`,
       )
       .bind(now, storeId, userId)
-      .run();
+      .all<{ id: string }>();
   }
 }

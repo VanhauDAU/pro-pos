@@ -1,11 +1,20 @@
 import {
   AppstoreOutlined,
   ArrowLeftOutlined,
+  CameraOutlined,
+  CheckOutlined,
+  CopyOutlined,
   DeleteOutlined,
+  DownloadOutlined,
   EditOutlined,
+  FileExcelOutlined,
+  FilterOutlined,
+  LinkOutlined,
+  PictureOutlined,
   PlusOutlined,
-  SearchOutlined,
   SaveOutlined,
+  ScissorOutlined,
+  SearchOutlined,
   TagsOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
@@ -37,11 +46,16 @@ import {
   message,
 } from 'antd';
 import type { TableColumnsType } from 'antd';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { useNavigate } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
 
 import type { AuthContextResponse } from '@contracts/auth';
+import { CameraCaptureModal } from '@client/components/CameraCaptureModal';
+import { ImageCropperModal } from '@client/components/ImageCropperModal';
+import { ImageUrlModal } from '@client/components/ImageUrlModal';
+import { ProductImportModal } from './ProductImportModal';
+import { downloadCatalogWorkbook, type CatalogExportRow } from './catalog-excel';
 
 import { ApiError, apiRequest, jsonRequest } from '@client/lib/api';
 
@@ -126,7 +140,7 @@ interface ProductFormValues {
   unitId?: string;
   avatarType: AvatarType;
   avatarColor: string;
-  mediaId?: string;
+  mediaId?: string | null;
   variants: Array<{
     id?: string;
     name: string;
@@ -156,20 +170,21 @@ const productTypeLabels: Record<ProductType, string> = {
 };
 
 const avatarColors = [
+  '#ffffff',
+  '#f1f5f9',
+  '#fef3c7',
+  '#e0f2fe',
+  '#dcfce7',
+  '#fce7f3',
   '#facc15',
-  '#f59e0b',
-  '#fb923c',
-  '#bef264',
-  '#e879f9',
-  '#a78bfa',
-  '#60a5fa',
-  '#818cf8',
-  '#f87171',
-  '#f472b6',
-  '#14b8a6',
-  '#6366f1',
-  '#fdba74',
-  '#38bdf8',
+  '#f97316',
+  '#ef4444',
+  '#ec4899',
+  '#a855f7',
+  '#0ea5e9',
+  '#10b981',
+  '#334155',
+  '#0f172a',
 ];
 
 function errorMessage(error: unknown, fallback: string) {
@@ -182,13 +197,13 @@ function formatMoney(value: number | null | undefined) {
 }
 
 function initials(name: string) {
-  return name
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((part) => part[0])
-    .join('')
-    .toUpperCase();
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  const p0 = parts[0];
+  const p1 = parts[1];
+  if (p0 && p1) {
+    return (p0.slice(0, 1) + p1.slice(0, 1)).toUpperCase();
+  }
+  return name.trim().slice(0, 2).toUpperCase();
 }
 
 function secondsToDuration(seconds: number) {
@@ -226,10 +241,28 @@ function durationToSeconds(value: number | undefined, unit: string | undefined) 
   return amount * 60;
 }
 
-function BackLink({ label, to }: { label: string; to: string }) {
+function BackLink({
+  label,
+  to,
+  onClick,
+}: {
+  label: string;
+  to?: string | undefined;
+  onClick?: (() => void) | undefined;
+}) {
   const navigate = useNavigate();
   return (
-    <button className="owner-back-link" type="button" onClick={() => navigate(to)}>
+    <button
+      className="owner-back-link"
+      type="button"
+      onClick={() => {
+        if (onClick) {
+          onClick();
+        } else if (to) {
+          navigate(to);
+        }
+      }}
+    >
       <ArrowLeftOutlined /> {label}
     </button>
   );
@@ -242,20 +275,19 @@ function ProductAvatar({
   product: Pick<ProductSummary, 'name' | 'avatarColor' | 'avatarType' | 'mediaId'>;
   size?: number;
 }) {
+  const isImage = product.avatarType === 'IMAGE' && Boolean(product.mediaId);
   return (
     <Avatar
       shape="square"
       size={size}
-      src={
-        product.avatarType === 'IMAGE' && product.mediaId
-          ? `/api/v1/media/${product.mediaId}`
-          : undefined
-      }
+      src={isImage ? `/api/v1/media/${product.mediaId}` : undefined}
       style={{
-        background: product.avatarColor || '#facc15',
+        background: product.avatarColor || (isImage ? '#ffffff' : '#f8fafc'),
         color: '#172235',
         fontWeight: 700,
-        borderRadius: 6,
+        borderRadius: 8,
+        border: '1px solid #e2e8f0',
+        overflow: 'hidden',
       }}
     >
       {initials(product.name)}
@@ -263,40 +295,168 @@ function ProductAvatar({
   );
 }
 
-export function OwnerProductListPage() {
+export function OwnerProductListPage({
+  baseRoute = '/owner/catalog',
+  userPermissions,
+  isOwner,
+  onBack,
+}: {
+  baseRoute?: string;
+  userPermissions?: string[] | undefined;
+  isOwner?: boolean | undefined;
+  onBack?: () => void;
+} = {}) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [messageApi, contextHolder] = message.useMessage();
   const [search, setSearch] = useState('');
-  const [typeFilter, setTypeFilter] = useState<'ALL' | ProductType>('ALL');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'DISABLED'>('ACTIVE');
+  const [typeFilters, setTypeFilters] = useState<ProductType[]>([]);
+  const [statusFilters, setStatusFilters] = useState<Array<'ACTIVE' | 'DISABLED'>>(['ACTIVE']);
+  const [categoryFilters, setCategoryFilters] = useState<string[]>([]);
+  const [unitFilters, setUnitFilters] = useState<string[]>([]);
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const requestedPermissions = userPermissions ?? [];
+  const canRequestCatalogData =
+    userPermissions === undefined ||
+    requestedPermissions.some((permission) =>
+      [
+        'catalog.manage',
+        'catalog.products.view',
+        'catalog.products.create',
+        'catalog.products.edit',
+        'catalog.products.delete',
+        'catalog.products.import_export',
+        'catalog.categories.view',
+        'catalog.categories.create',
+        'catalog.categories.edit',
+        'catalog.categories.delete',
+      ].includes(permission),
+    );
   const products = useQuery({
     queryKey: PRODUCT_QUERY,
     queryFn: () => apiRequest<ProductSummary[]>('/api/v1/owner/catalog/products'),
+    enabled: canRequestCatalogData,
   });
+  const categories = useQuery({
+    queryKey: CATEGORY_QUERY,
+    queryFn: () => apiRequest<Category[]>('/api/v1/owner/catalog/categories'),
+    enabled: canRequestCatalogData,
+  });
+  const units = useQuery({
+    queryKey: ['owner-units'],
+    queryFn: () => apiRequest<Unit[]>('/api/v1/owner/catalog/units'),
+    enabled: canRequestCatalogData,
+  });
+  const authContext = useQuery({
+    queryKey: ['auth-context'],
+    queryFn: () => apiRequest<AuthContextResponse>('/api/v1/auth/context'),
+  });
+
+  const isOwnerUser = isOwner ?? authContext.data?.actor?.kind === 'OWNER';
+  const perms = userPermissions ?? [];
+  const canViewProducts =
+    isOwnerUser ||
+    perms.includes('catalog.products.view') ||
+    perms.includes('catalog.products.create') ||
+    perms.includes('catalog.products.edit') ||
+    perms.includes('catalog.products.delete') ||
+    perms.includes('catalog.products.import_export') ||
+    perms.includes('catalog.manage');
+  const canCreateProduct =
+    isOwnerUser || perms.includes('catalog.products.create') || perms.includes('catalog.manage');
+  const canImportExport =
+    isOwnerUser ||
+    perms.includes('catalog.products.import_export') ||
+    perms.includes('catalog.manage');
+  const canViewCategories =
+    isOwnerUser ||
+    perms.includes('catalog.categories.view') ||
+    perms.includes('catalog.categories.create') ||
+    perms.includes('catalog.categories.edit') ||
+    perms.includes('catalog.categories.delete') ||
+    perms.includes('catalog.manage');
+  const canDeleteProduct =
+    isOwnerUser || perms.includes('catalog.products.delete') || perms.includes('catalog.manage');
+  const canEditProduct =
+    isOwnerUser || perms.includes('catalog.products.edit') || perms.includes('catalog.manage');
 
   const rows = useMemo(() => {
     const value = search.trim().toLowerCase();
     return (products.data ?? []).filter((product) => {
       const matchesSearch = !value || product.name.toLowerCase().includes(value);
-      const matchesType = typeFilter === 'ALL' || product.productType === typeFilter;
-      const matchesStatus = statusFilter === 'ALL' || product.status === statusFilter;
-      return matchesSearch && matchesType && matchesStatus;
+      const matchesType = !typeFilters.length || typeFilters.includes(product.productType);
+      const matchesStatus = !statusFilters.length || statusFilters.includes(product.status);
+      const matchesCategory =
+        !categoryFilters.length || categoryFilters.includes(product.categoryId ?? '');
+      const matchesUnit = !unitFilters.length || unitFilters.includes(product.unitId ?? '');
+      return matchesSearch && matchesType && matchesStatus && matchesCategory && matchesUnit;
     });
-  }, [products.data, search, statusFilter, typeFilter]);
+  }, [categoryFilters, products.data, search, statusFilters, typeFilters, unitFilters]);
 
-  const disableProduct = async (product: ProductSummary) => {
+  if (userPermissions !== undefined && !canViewProducts) {
+    return (
+      <Alert
+        type="warning"
+        showIcon
+        title="Không có quyền truy cập mặt hàng"
+        description="Vai trò hiện tại chưa được cấp quyền xem mặt hàng hoặc danh mục."
+      />
+    );
+  }
+
+  const filterLabels = {
+    type: Object.fromEntries(Object.entries(productTypeLabels)),
+    status: { ACTIVE: 'Đang bán', DISABLED: 'Ngừng bán' },
+    category: Object.fromEntries((categories.data ?? []).map((item) => [item.id, item.name])),
+    unit: Object.fromEntries((units.data ?? []).map((item) => [item.id, item.name])),
+  };
+  const activeFilters = [
+    ...typeFilters.map((value) => ({
+      key: `type:${value}`,
+      label: `Loại: ${filterLabels.type[value]}`,
+      remove: () => setTypeFilters((current) => current.filter((item) => item !== value)),
+    })),
+    ...statusFilters.map((value) => ({
+      key: `status:${value}`,
+      label: `Trạng thái: ${filterLabels.status[value]}`,
+      remove: () => setStatusFilters((current) => current.filter((item) => item !== value)),
+    })),
+    ...categoryFilters.map((value) => ({
+      key: `category:${value}`,
+      label: `Danh mục: ${filterLabels.category[value] ?? value}`,
+      remove: () => setCategoryFilters((current) => current.filter((item) => item !== value)),
+    })),
+    ...unitFilters.map((value) => ({
+      key: `unit:${value}`,
+      label: `Đơn vị: ${filterLabels.unit[value] ?? value}`,
+      remove: () => setUnitFilters((current) => current.filter((item) => item !== value)),
+    })),
+  ];
+
+  const clearFilters = () => {
+    setTypeFilters([]);
+    setStatusFilters([]);
+    setCategoryFilters([]);
+    setUnitFilters([]);
+  };
+
+  const removeProduct = async (product: ProductSummary) => {
     const context = await apiRequest<AuthContextResponse>('/api/v1/auth/context');
     try {
       await apiRequest(`/api/v1/owner/catalog/products/${product.id}`, {
         method: 'DELETE',
         headers: { 'X-CSRF-Token': context.csrfToken ?? '' },
       });
-      await queryClient.invalidateQueries({ queryKey: PRODUCT_QUERY });
-      await queryClient.invalidateQueries({ queryKey: CATEGORY_QUERY });
-      messageApi.success('Đã ngừng kinh doanh mặt hàng.');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: PRODUCT_QUERY }),
+        queryClient.invalidateQueries({ queryKey: CATEGORY_QUERY }),
+        queryClient.invalidateQueries({ queryKey: ['pos-catalog'] }),
+      ]);
+      messageApi.success(`Đã xóa mặt hàng "${product.name}".`);
     } catch (error) {
-      messageApi.error(errorMessage(error, 'Không thể ngừng kinh doanh mặt hàng.'));
+      messageApi.error(errorMessage(error, 'Không thể xóa mặt hàng.'));
     }
   };
 
@@ -315,6 +475,29 @@ export function OwnerProductListPage() {
     }
   };
 
+  const exportProducts = async () => {
+    setExporting(true);
+    try {
+      const csrfToken =
+        (await apiRequest<AuthContextResponse>('/api/v1/auth/context')).csrfToken ?? '';
+      const exported = await jsonRequest<CatalogExportRow[]>(
+        '/api/v1/owner/catalog/export',
+        { productIds: rows.map((product) => product.id) },
+        { headers: { 'X-CSRF-Token': csrfToken } },
+      );
+      const stamp = new Date()
+        .toISOString()
+        .replaceAll(/[-:]/gu, '')
+        .slice(0, 13)
+        .replace('T', '-');
+      await downloadCatalogWorkbook(exported, `pro-pos-mat-hang-${stamp}.xlsx`);
+    } catch (error) {
+      messageApi.error(errorMessage(error, 'Không thể xuất danh sách mặt hàng.'));
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const columns: TableColumnsType<ProductSummary> = [
     {
       title: 'Mặt hàng',
@@ -323,13 +506,17 @@ export function OwnerProductListPage() {
         <Space>
           <ProductAvatar product={product} />
           <div>
-            <Button
-              type="link"
-              className="owner-catalog-name-link"
-              onClick={() => navigate(`/owner/catalog/products/${product.id}`)}
-            >
-              {product.name}
-            </Button>
+            {canEditProduct ? (
+              <Button
+                type="link"
+                className="owner-catalog-name-link"
+                onClick={() => navigate(`${baseRoute}/products/${product.id}`)}
+              >
+                {product.name}
+              </Button>
+            ) : (
+              <Typography.Text strong>{product.name}</Typography.Text>
+            )}
             <Typography.Text type="secondary" className="owner-catalog-code">
               {productTypeLabels[product.productType]}
             </Typography.Text>
@@ -371,36 +558,51 @@ export function OwnerProductListPage() {
       align: 'right',
       render: (_, product) => (
         <Space>
-          <Button
-            type="link"
-            icon={<EditOutlined />}
-            onClick={() => navigate(`/owner/catalog/products/${product.id}`)}
-          >
-            Sửa
-          </Button>
-          {product.status === 'ACTIVE' ? (
-            <Popconfirm
-              title="Ngừng kinh doanh mặt hàng này?"
-              onConfirm={() => disableProduct(product)}
-              okText="Ngừng bán"
-              cancelText="Hủy"
+          {canCreateProduct ? (
+            <Button
+              type="link"
+              icon={<CopyOutlined />}
+              onClick={() => navigate(`${baseRoute}/products/new?copyFrom=${product.id}`)}
             >
-              <Button type="link" danger icon={<DeleteOutlined />}>
-                Ngừng bán
-              </Button>
-            </Popconfirm>
-          ) : (
-            <Popconfirm
-              title="Khôi phục mặt hàng này?"
-              onConfirm={() => restoreProduct(product)}
-              okText="Khôi phục"
-              cancelText="Hủy"
+              Sao chép
+            </Button>
+          ) : null}
+          {canEditProduct && (
+            <Button
+              type="link"
+              icon={<EditOutlined />}
+              onClick={() => navigate(`${baseRoute}/products/${product.id}`)}
             >
-              <Button type="link" icon={<SaveOutlined />}>
-                Khôi phục
-              </Button>
-            </Popconfirm>
+              Sửa
+            </Button>
           )}
+          {canDeleteProduct &&
+            (product.status === 'ACTIVE' ? (
+              <Popconfirm
+                title="Xóa mặt hàng này?"
+                description="Mặt hàng sẽ bị ngừng kinh doanh và không còn xuất hiện trên thực đơn bán hàng."
+                onConfirm={() => removeProduct(product)}
+                okText="Xóa mặt hàng"
+                cancelText="Hủy"
+                okButtonProps={{ danger: true }}
+              >
+                <Button type="link" danger icon={<DeleteOutlined />}>
+                  Xóa
+                </Button>
+              </Popconfirm>
+            ) : (
+              <Popconfirm
+                title="Khôi phục mặt hàng này?"
+                description="Mặt hàng sẽ được kích hoạt lại trên thực đơn bán hàng."
+                onConfirm={() => restoreProduct(product)}
+                okText="Khôi phục"
+                cancelText="Hủy"
+              >
+                <Button type="link" icon={<SaveOutlined />}>
+                  Khôi phục
+                </Button>
+              </Popconfirm>
+            ))}
         </Space>
       ),
     },
@@ -409,32 +611,75 @@ export function OwnerProductListPage() {
   return (
     <div className="owner-catalog-page">
       {contextHolder}
+      {onBack ? <BackLink label="Quay lại POS" onClick={onBack} /> : null}
       <div className="owner-catalog-heading">
-        <div>
+        <div className="owner-catalog-heading-info">
           <Typography.Title level={2}>Danh sách mặt hàng</Typography.Title>
           <Typography.Text type="secondary">
             Quản lý sản phẩm, dịch vụ và bảng giá dùng trên POS.
           </Typography.Text>
         </div>
-        <Button
-          type="primary"
-          icon={<PlusOutlined />}
-          onClick={() => navigate('/owner/catalog/products/new')}
-        >
-          Thêm mặt hàng
-        </Button>
+        <div className="owner-catalog-header-actions">
+          {canImportExport ? (
+            <div className="owner-catalog-excel-group">
+              <Button
+                className="owner-excel-btn owner-excel-btn--import"
+                icon={<FileExcelOutlined style={{ color: '#10b981', fontSize: 15 }} />}
+                onClick={() => setImportOpen(true)}
+                disabled={!canImportExport}
+              >
+                Nhập Excel
+              </Button>
+              <Button
+                className="owner-excel-btn owner-excel-btn--export"
+                icon={<DownloadOutlined style={{ color: '#059669', fontSize: 15 }} />}
+                loading={exporting}
+                onClick={() => void exportProducts()}
+              >
+                Xuất Excel
+              </Button>
+            </div>
+          ) : null}
+          <div className="owner-catalog-primary-actions">
+            {canViewCategories ? (
+              <Button
+                icon={<TagsOutlined />}
+                onClick={() => navigate(`${baseRoute}/categories`)}
+                className="owner-catalog-category-btn"
+              >
+                Danh mục
+              </Button>
+            ) : null}
+            {canCreateProduct ? (
+              <Button
+                type="primary"
+                icon={<PlusOutlined />}
+                onClick={() => navigate(`${baseRoute}/products/new`)}
+                className="owner-catalog-add-btn"
+              >
+                Thêm mặt hàng
+              </Button>
+            ) : null}
+          </div>
+        </div>
       </div>
-      <div className="owner-catalog-subnav">
-        <Button
-          type="link"
-          icon={<TagsOutlined />}
-          onClick={() => navigate('/owner/catalog/categories')}
-        >
-          Danh mục
-        </Button>
-      </div>
+      {canImportExport ? (
+        <ProductImportModal
+          open={importOpen}
+          onClose={() => setImportOpen(false)}
+          onCommitted={async () => {
+            await Promise.all([
+              queryClient.invalidateQueries({ queryKey: PRODUCT_QUERY }),
+              queryClient.invalidateQueries({ queryKey: CATEGORY_QUERY }),
+              queryClient.invalidateQueries({ queryKey: ['owner-units'] }),
+              queryClient.invalidateQueries({ queryKey: ['pos-catalog'] }),
+            ]);
+          }}
+        />
+      ) : null}
       <Card className="owner-catalog-card">
-        <div className="owner-catalog-toolbar">
+        {/* Desktop Filter Toolbar */}
+        <div className="owner-catalog-toolbar owner-catalog-toolbar--desktop">
           <Input
             prefix={<SearchOutlined />}
             placeholder="Tìm kiếm mặt hàng"
@@ -443,23 +688,152 @@ export function OwnerProductListPage() {
             allowClear
           />
           <Select
-            value={typeFilter}
-            onChange={setTypeFilter}
-            options={[
-              { value: 'ALL', label: 'Tất cả loại' },
-              ...Object.entries(productTypeLabels).map(([value, label]) => ({ value, label })),
-            ]}
+            mode="multiple"
+            maxTagCount={0}
+            maxTagPlaceholder={(values) => `${values.length} loại`}
+            value={typeFilters}
+            onChange={setTypeFilters}
+            placeholder="Loại mặt hàng"
+            options={Object.entries(productTypeLabels).map(([value, label]) => ({ value, label }))}
           />
           <Select
-            value={statusFilter}
-            onChange={setStatusFilter}
+            mode="multiple"
+            maxTagCount={0}
+            maxTagPlaceholder={(values) => `${values.length} trạng thái`}
+            value={statusFilters}
+            onChange={setStatusFilters}
+            placeholder="Trạng thái"
             options={[
               { value: 'ACTIVE', label: 'Đang bán' },
               { value: 'DISABLED', label: 'Ngừng bán' },
-              { value: 'ALL', label: 'Tất cả trạng thái' },
             ]}
           />
+          <Select
+            mode="multiple"
+            maxTagCount={0}
+            maxTagPlaceholder={(values) => `${values.length} danh mục`}
+            value={categoryFilters}
+            onChange={setCategoryFilters}
+            placeholder="Danh mục"
+            showSearch
+            optionFilterProp="label"
+            options={(categories.data ?? [])
+              .filter((item) => item.status !== 'DISABLED')
+              .map((item) => ({ value: item.id, label: item.name }))}
+          />
+          <Select
+            mode="multiple"
+            maxTagCount={0}
+            maxTagPlaceholder={(values) => `${values.length} đơn vị`}
+            value={unitFilters}
+            onChange={setUnitFilters}
+            placeholder="Đơn vị"
+            showSearch
+            optionFilterProp="label"
+            options={(units.data ?? []).map((item) => ({ value: item.id, label: item.name }))}
+          />
         </div>
+
+        {/* Mobile Compact Filter Toolbar */}
+        <div className="owner-catalog-toolbar--mobile">
+          <div className="owner-catalog-mobile-search-row">
+            <Input
+              prefix={<SearchOutlined />}
+              placeholder="Tìm kiếm mặt hàng..."
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              allowClear
+              className="owner-catalog-mobile-search-input"
+            />
+            <Button
+              icon={<FilterOutlined />}
+              type={activeFilters.length > 0 ? 'primary' : 'default'}
+              onClick={() => setMobileFilterOpen((v) => !v)}
+              className="owner-catalog-mobile-filter-btn"
+            >
+              Lọc {activeFilters.length > 0 ? `(${activeFilters.length})` : ''}
+            </Button>
+          </div>
+
+          {mobileFilterOpen && (
+            <div className="owner-catalog-mobile-filter-panel">
+              <div className="owner-catalog-mobile-filter-grid">
+                <Select
+                  mode="multiple"
+                  maxTagCount={0}
+                  maxTagPlaceholder={(values) => `${values.length} loại`}
+                  value={typeFilters}
+                  onChange={setTypeFilters}
+                  placeholder="Loại mặt hàng"
+                  options={Object.entries(productTypeLabels).map(([value, label]) => ({
+                    value,
+                    label,
+                  }))}
+                />
+                <Select
+                  mode="multiple"
+                  maxTagCount={0}
+                  maxTagPlaceholder={(values) => `${values.length} trạng thái`}
+                  value={statusFilters}
+                  onChange={setStatusFilters}
+                  placeholder="Trạng thái"
+                  options={[
+                    { value: 'ACTIVE', label: 'Đang bán' },
+                    { value: 'DISABLED', label: 'Ngừng bán' },
+                  ]}
+                />
+                <Select
+                  mode="multiple"
+                  maxTagCount={0}
+                  maxTagPlaceholder={(values) => `${values.length} danh mục`}
+                  value={categoryFilters}
+                  onChange={setCategoryFilters}
+                  placeholder="Danh mục"
+                  showSearch
+                  optionFilterProp="label"
+                  options={(categories.data ?? [])
+                    .filter((item) => item.status !== 'DISABLED')
+                    .map((item) => ({ value: item.id, label: item.name }))}
+                />
+                <Select
+                  mode="multiple"
+                  maxTagCount={0}
+                  maxTagPlaceholder={(values) => `${values.length} đơn vị`}
+                  value={unitFilters}
+                  onChange={setUnitFilters}
+                  placeholder="Đơn vị"
+                  showSearch
+                  optionFilterProp="label"
+                  options={(units.data ?? []).map((item) => ({
+                    value: item.id,
+                    label: item.name,
+                  }))}
+                />
+              </div>
+              <div className="owner-catalog-mobile-filter-footer">
+                <Button size="small" onClick={clearFilters} disabled={!activeFilters.length}>
+                  Đặt lại
+                </Button>
+                <Button size="small" type="primary" onClick={() => setMobileFilterOpen(false)}>
+                  Xong ({rows.length} món)
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+        {activeFilters.length ? (
+          <div className="owner-catalog-active-filters">
+            <Typography.Text type="secondary">Đang lọc:</Typography.Text>
+            {activeFilters.map((filter) => (
+              <Tag key={filter.key} closable onClose={filter.remove}>
+                {filter.label}
+              </Tag>
+            ))}
+            <Button type="link" size="small" onClick={clearFilters}>
+              Xóa tất cả
+            </Button>
+          </div>
+        ) : null}
         {products.isLoading ? (
           <Skeleton active />
         ) : products.isError ? (
@@ -467,90 +841,508 @@ export function OwnerProductListPage() {
         ) : rows.length === 0 ? (
           <Empty description="Chưa có mặt hàng phù hợp" />
         ) : (
-          <Table
-            rowKey="id"
-            columns={columns}
-            dataSource={rows}
-            pagination={{ pageSize: 10, showSizeChanger: false }}
-            scroll={{ x: 920 }}
-          />
+          <>
+            <div className="owner-products-desktop-table">
+              <Table
+                rowKey="id"
+                columns={columns}
+                dataSource={rows}
+                pagination={{ pageSize: 10, showSizeChanger: false }}
+                scroll={{ x: 920 }}
+              />
+            </div>
+            <div className="owner-products-mobile-list">
+              <OwnerProductsMobileList
+                products={rows}
+                baseRoute={baseRoute}
+                canEditProduct={canEditProduct}
+                canDeleteProduct={canDeleteProduct}
+                onRemoveProduct={removeProduct}
+                onRestoreProduct={restoreProduct}
+              />
+            </div>
+          </>
         )}
       </Card>
     </div>
   );
 }
 
-export function OwnerProductFormPage({ productId }: { productId?: string }) {
+function OwnerProductsMobileList({
+  products,
+  baseRoute,
+  canEditProduct,
+  canDeleteProduct,
+  onRemoveProduct,
+  onRestoreProduct,
+}: {
+  products: ProductSummary[];
+  baseRoute: string;
+  canEditProduct?: boolean;
+  canDeleteProduct?: boolean;
+  onRemoveProduct: (product: ProductSummary) => void;
+  onRestoreProduct: (product: ProductSummary) => void;
+}) {
   const navigate = useNavigate();
+
+  return (
+    <div className="owner-mobile-products-grid">
+      {products.map((product) => {
+        const priceText =
+          product.productType === 'TIME'
+            ? 'Theo thời gian'
+            : product.minSalePriceVnd === product.maxSalePriceVnd
+              ? formatMoney(product.minSalePriceVnd)
+              : `${product.variantCount} mức giá`;
+
+        return (
+          <div key={product.id} className="owner-mobile-product-card">
+            <div className="owner-mobile-product-top">
+              <ProductAvatar product={product} />
+              <div className="owner-mobile-product-info">
+                <Button
+                  type="link"
+                  className="owner-mobile-product-name"
+                  onClick={() => navigate(`${baseRoute}/products/${product.id}`)}
+                >
+                  {product.name}
+                </Button>
+                <div className="owner-mobile-product-category">
+                  {product.categoryName || 'Chưa phân loại'} · {product.unitName || '—'}
+                </div>
+              </div>
+              <div className="owner-mobile-product-price-box">
+                <strong className="owner-mobile-product-price">{priceText}</strong>
+                <Tag
+                  color={product.status === 'ACTIVE' ? 'success' : 'default'}
+                  style={{ margin: 0, marginTop: 4 }}
+                >
+                  {product.status === 'ACTIVE' ? 'Đang bán' : 'Ngừng bán'}
+                </Tag>
+              </div>
+            </div>
+
+            <div className="owner-mobile-product-actions">
+              <Button
+                size="small"
+                icon={<CopyOutlined />}
+                onClick={() => navigate(`${baseRoute}/products/new?copyFrom=${product.id}`)}
+              >
+                Sao chép
+              </Button>
+              {canEditProduct && (
+                <Button
+                  size="small"
+                  type="primary"
+                  ghost
+                  icon={<EditOutlined />}
+                  onClick={() => navigate(`${baseRoute}/products/${product.id}`)}
+                >
+                  Chỉnh sửa
+                </Button>
+              )}
+              {canDeleteProduct &&
+                (product.status === 'ACTIVE' ? (
+                  <Popconfirm
+                    title="Xóa mặt hàng này?"
+                    description="Mặt hàng sẽ bị ngừng kinh doanh."
+                    onConfirm={() => onRemoveProduct(product)}
+                    okText="Xóa"
+                    cancelText="Hủy"
+                    okButtonProps={{ danger: true }}
+                  >
+                    <Button size="small" danger icon={<DeleteOutlined />}>
+                      Xóa
+                    </Button>
+                  </Popconfirm>
+                ) : (
+                  <Popconfirm
+                    title="Khôi phục mặt hàng này?"
+                    description="Mặt hàng sẽ được kích hoạt lại."
+                    onConfirm={() => onRestoreProduct(product)}
+                    okText="Khôi phục"
+                    cancelText="Hủy"
+                  >
+                    <Button size="small" icon={<SaveOutlined />}>
+                      Khôi phục
+                    </Button>
+                  </Popconfirm>
+                ))}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function OwnerProductFormPage({
+  productId,
+  baseRoute = '/owner/catalog',
+  userPermissions,
+  isOwner,
+  onBack,
+}: {
+  productId?: string;
+  baseRoute?: string;
+  userPermissions?: string[] | undefined;
+  isOwner?: boolean | undefined;
+  onBack?: () => void;
+} = {}) {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const copyFromId = searchParams.get('copyFrom');
   const queryClient = useQueryClient();
   const [messageApi, contextHolder] = message.useMessage();
   const [form] = Form.useForm<ProductFormValues>();
   const [productType, setProductType] = useState<ProductType>('QUANTITY');
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [categoryModalOpen, setCategoryModalOpen] = useState(false);
+  const [cameraModalOpen, setCameraModalOpen] = useState(false);
+  const [urlModalOpen, setUrlModalOpen] = useState(false);
+  const [cropperModalOpen, setCropperModalOpen] = useState(false);
+  const [cropImageSrc, setCropImageSrc] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const handlePaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      const items = e.clipboardData?.items;
+      if (items) {
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          if (item?.type.startsWith('image/')) {
+            const file = item.getAsFile();
+            if (file) {
+              const reader = new FileReader();
+              reader.addEventListener(
+                'load',
+                (evt) => {
+                  if (typeof evt.target?.result === 'string') {
+                    setCropImageSrc(evt.target.result);
+                    setCropperModalOpen(true);
+                  }
+                },
+                { once: true },
+              );
+              reader.readAsDataURL(file);
+              return;
+            }
+          }
+        }
+      }
+      const pastedText = e.clipboardData?.getData('text')?.trim();
+      if (
+        pastedText &&
+        (pastedText.startsWith('http://') ||
+          pastedText.startsWith('https://') ||
+          pastedText.startsWith('data:image/')) &&
+        (pastedText.match(/\.(jpeg|jpg|png|webp|gif|avif|bmp)(\?.*)?$/i) ||
+          pastedText.startsWith('data:image/'))
+      ) {
+        setUrlModalOpen(true);
+      }
+    };
+
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  }, []);
+
   const [categorySearch, setCategorySearch] = useState('');
-  const [categoryForm] = Form.useForm<{ name: string }>();
+  const [inlineCategoryName, setInlineCategoryName] = useState('');
+  const [creatingCategory, setCreatingCategory] = useState(false);
+  const [categorySelectOpen, setCategorySelectOpen] = useState(false);
+
+  const [unitSearch, setUnitSearch] = useState('');
+  const [inlineUnitName, setInlineUnitName] = useState('');
+  const [creatingUnit, setCreatingUnit] = useState(false);
+  const [unitSelectOpen, setUnitSelectOpen] = useState(false);
+
   const isEdit = Boolean(productId);
+  const sourceProductId = productId || copyFromId;
+  const requestedPermissions = userPermissions ?? [];
+  const canRequestProductForm =
+    userPermissions === undefined ||
+    requestedPermissions.some((permission) =>
+      [
+        'catalog.manage',
+        'catalog.products.view',
+        'catalog.products.create',
+        'catalog.products.edit',
+        'catalog.products.delete',
+        'catalog.categories.view',
+        'catalog.categories.create',
+      ].includes(permission),
+    );
   const detail = useQuery({
-    queryKey: ['owner-product', productId],
-    queryFn: () => apiRequest<ProductDetail>(`/api/v1/owner/catalog/products/${productId}`),
-    enabled: isEdit,
+    queryKey: ['owner-product', sourceProductId],
+    queryFn: () => apiRequest<ProductDetail>(`/api/v1/owner/catalog/products/${sourceProductId}`),
+    enabled: Boolean(sourceProductId) && canRequestProductForm,
   });
   const categories = useQuery({
     queryKey: CATEGORY_QUERY,
     queryFn: () => apiRequest<Category[]>('/api/v1/owner/catalog/categories'),
+    enabled: canRequestProductForm,
   });
   const units = useQuery({
     queryKey: ['owner-units'],
     queryFn: () => apiRequest<Unit[]>('/api/v1/owner/catalog/units'),
+    enabled: canRequestProductForm,
   });
   const authContext = useQuery({
     queryKey: ['auth-context'],
     queryFn: () => apiRequest<AuthContextResponse>('/api/v1/auth/context'),
   });
+  const [deleting, setDeleting] = useState(false);
+  const isOwnerUser = isOwner ?? authContext.data?.actor?.kind === 'OWNER';
+  const perms = userPermissions ?? [];
+  const canCreateProduct =
+    isOwnerUser || perms.includes('catalog.products.create') || perms.includes('catalog.manage');
+  const canEditProduct =
+    isOwnerUser || perms.includes('catalog.products.edit') || perms.includes('catalog.manage');
+  const canDeleteProduct =
+    isOwnerUser || perms.includes('catalog.products.delete') || perms.includes('catalog.manage');
+
+  const removeProduct = async () => {
+    if (!productId) return;
+    setDeleting(true);
+    try {
+      await apiRequest(`/api/v1/owner/catalog/products/${productId}`, {
+        method: 'DELETE',
+        headers: { 'X-CSRF-Token': authContext.data?.csrfToken ?? '' },
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: PRODUCT_QUERY }),
+        queryClient.invalidateQueries({ queryKey: CATEGORY_QUERY }),
+        queryClient.invalidateQueries({ queryKey: ['pos-catalog'] }),
+      ]);
+      messageApi.success('Đã xóa mặt hàng thành công.');
+      if (onBack) {
+        onBack();
+      } else {
+        navigate(`${baseRoute}/products`);
+      }
+    } catch (error) {
+      messageApi.error(errorMessage(error, 'Không thể xóa mặt hàng.'));
+    } finally {
+      setDeleting(false);
+    }
+  };
   const firstPeriodEnabled = Form.useWatch('firstPeriodEnabled', form);
 
-  const createCategory = async ({ name }: { name: string }) => {
+  const createCategoryDirect = async (nameToCreate: string) => {
+    const name = nameToCreate.trim();
+    if (!name) return;
+    const existing = (categories.data ?? []).find(
+      (c) => c.name.trim().toLowerCase() === name.toLowerCase(),
+    );
+    if (existing) {
+      form.setFieldsValue({ categoryId: existing.id });
+      setCategorySearch('');
+      setInlineCategoryName('');
+      setCategorySelectOpen(false);
+      messageApi.info(`Đã chọn danh mục "${existing.name}".`);
+      return;
+    }
+    setCreatingCategory(true);
     try {
       const result = await jsonRequest<{ id: string }>(
         '/api/v1/owner/catalog/categories',
         { name },
         { headers: { 'X-CSRF-Token': authContext.data?.csrfToken ?? '' } },
       );
-      await queryClient.invalidateQueries({ queryKey: CATEGORY_QUERY });
-      form.setFieldValue('categoryId', result.id);
-      setCategoryModalOpen(false);
-      categoryForm.resetFields();
+      queryClient.setQueryData<Category[]>(CATEGORY_QUERY, (old) => {
+        const current = old ?? [];
+        if (current.some((c) => c.id === result.id)) return current;
+        return [...current, { id: result.id, name, status: 'ACTIVE' }];
+      });
+      form.setFieldsValue({ categoryId: result.id });
       setCategorySearch('');
-      messageApi.success('Đã thêm danh mục và chọn vào mặt hàng.');
+      setInlineCategoryName('');
+      setCategorySelectOpen(false);
+      void queryClient.invalidateQueries({ queryKey: CATEGORY_QUERY });
+      messageApi.success(`Đã thêm và chọn danh mục "${name}".`);
     } catch (error) {
       messageApi.error(errorMessage(error, 'Không thể thêm danh mục.'));
+    } finally {
+      setCreatingCategory(false);
     }
   };
 
-  const categoryDropdown = (menu: ReactNode) => (
-    <>
-      {menu}
-      <Divider style={{ margin: '8px 0' }} />
-      <Button
-        type="link"
-        block
-        disabled={!categorySearch.trim()}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => {
-          categoryForm.setFieldValue('name', categorySearch.trim());
-          setCategoryModalOpen(true);
-        }}
-      >
-        <PlusOutlined /> Thêm danh mục{categorySearch.trim() ? ` “${categorySearch.trim()}”` : ''}
-      </Button>
-    </>
-  );
+  const createUnitDirect = async (nameToCreate: string) => {
+    const name = nameToCreate.trim();
+    if (!name) return;
+    const existing = (units.data ?? []).find(
+      (u) => u.name.trim().toLowerCase() === name.toLowerCase(),
+    );
+    if (existing) {
+      form.setFieldsValue({ unitId: existing.id });
+      setUnitSearch('');
+      setInlineUnitName('');
+      setUnitSelectOpen(false);
+      messageApi.info(`Đã chọn đơn vị tính "${existing.name}".`);
+      return;
+    }
+    setCreatingUnit(true);
+    try {
+      const result = await jsonRequest<{ id: string }>(
+        '/api/v1/owner/catalog/units',
+        { name },
+        { headers: { 'X-CSRF-Token': authContext.data?.csrfToken ?? '' } },
+      );
+      queryClient.setQueryData<Unit[]>(['owner-units'], (old) => {
+        const current = old ?? [];
+        if (current.some((u) => u.id === result.id)) return current;
+        return [...current, { id: result.id, name }];
+      });
+      form.setFieldsValue({ unitId: result.id });
+      setUnitSearch('');
+      setInlineUnitName('');
+      setUnitSelectOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ['owner-units'] });
+      messageApi.success(`Đã thêm và chọn đơn vị tính "${name}".`);
+    } catch (error) {
+      messageApi.error(errorMessage(error, 'Không thể thêm đơn vị.'));
+    } finally {
+      setCreatingUnit(false);
+    }
+  };
+
+  const categoryDropdown = (menu: ReactNode) => {
+    const trimmedSearch = categorySearch.trim();
+    const existingMatches = (categories.data ?? []).some(
+      (c) => c.name.toLowerCase() === trimmedSearch.toLowerCase(),
+    );
+
+    return (
+      <div onMouseDown={(e) => e.stopPropagation()}>
+        {menu}
+        <Divider style={{ margin: '6px 0' }} />
+        <div style={{ padding: '4px 8px 8px' }}>
+          {trimmedSearch && !existingMatches ? (
+            <div style={{ marginBottom: 6 }}>
+              <Button
+                type="link"
+                size="small"
+                icon={<PlusOutlined />}
+                loading={creatingCategory}
+                onClick={() => void createCategoryDirect(trimmedSearch)}
+                style={{
+                  padding: 0,
+                  fontWeight: 600,
+                  height: 'auto',
+                  textAlign: 'left',
+                  whiteSpace: 'normal',
+                }}
+              >
+                Thêm danh mục &ldquo;{trimmedSearch}&rdquo;
+              </Button>
+            </div>
+          ) : null}
+          <Space.Compact style={{ width: '100%' }}>
+            <Input
+              size="middle"
+              placeholder="Nhập tên danh mục mới..."
+              value={inlineCategoryName}
+              onChange={(e) => setInlineCategoryName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (inlineCategoryName.trim()) {
+                    void createCategoryDirect(inlineCategoryName.trim());
+                  }
+                }
+              }}
+            />
+            <Button
+              type="primary"
+              size="middle"
+              icon={<PlusOutlined />}
+              loading={creatingCategory}
+              disabled={!inlineCategoryName.trim()}
+              onClick={() => void createCategoryDirect(inlineCategoryName.trim())}
+            >
+              Thêm
+            </Button>
+          </Space.Compact>
+        </div>
+      </div>
+    );
+  };
+
+  const unitDropdown = (menu: ReactNode) => {
+    const trimmedSearch = unitSearch.trim();
+    const existingMatches = (units.data ?? []).some(
+      (u) => u.name.toLowerCase() === trimmedSearch.toLowerCase(),
+    );
+
+    return (
+      <div onMouseDown={(e) => e.stopPropagation()}>
+        {menu}
+        <Divider style={{ margin: '6px 0' }} />
+        <div style={{ padding: '4px 8px 8px' }}>
+          {trimmedSearch && !existingMatches ? (
+            <div style={{ marginBottom: 6 }}>
+              <Button
+                type="link"
+                size="small"
+                icon={<PlusOutlined />}
+                loading={creatingUnit}
+                onClick={() => void createUnitDirect(trimmedSearch)}
+                style={{
+                  padding: 0,
+                  fontWeight: 600,
+                  height: 'auto',
+                  textAlign: 'left',
+                  whiteSpace: 'normal',
+                }}
+              >
+                Thêm đơn vị tính &ldquo;{trimmedSearch}&rdquo;
+              </Button>
+            </div>
+          ) : null}
+          <Space.Compact style={{ width: '100%' }}>
+            <Input
+              size="middle"
+              placeholder="Nhập đơn vị tính mới..."
+              value={inlineUnitName}
+              onChange={(e) => setInlineUnitName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (inlineUnitName.trim()) {
+                    void createUnitDirect(inlineUnitName.trim());
+                  }
+                }
+              }}
+            />
+            <Button
+              type="primary"
+              size="middle"
+              icon={<PlusOutlined />}
+              loading={creatingUnit}
+              disabled={!inlineUnitName.trim()}
+              onClick={() => void createUnitDirect(inlineUnitName.trim())}
+            >
+              Thêm
+            </Button>
+          </Space.Compact>
+        </div>
+      </div>
+    );
+  };
 
   useEffect(() => {
     if (!detail.data) {
-      if (!isEdit) {
+      if (!isEdit && !copyFromId) {
         form.setFieldsValue({
           productType: 'QUANTITY',
           avatarType: 'COLOR',
@@ -575,13 +1367,16 @@ export function OwnerProductFormPage({ productId }: { productId?: string }) {
       : undefined;
     setProductType(product.productType);
     form.setFieldsValue({
-      name: product.name,
+      name: isEdit ? product.name : `${product.name} (sao chép)`,
       productType: product.productType,
       avatarType: product.avatarType,
       avatarColor: product.avatarColor || avatarColors[0] || '#facc15',
-      ...(product.mediaId ? { mediaId: product.mediaId } : {}),
+      mediaId: product.mediaId ?? null,
       variants: product.variants.map((variant) => ({
-        ...variant,
+        ...(isEdit && variant.id ? { id: variant.id } : {}),
+        name: variant.name,
+        salePriceVnd: variant.salePriceVnd,
+        costPriceVnd: variant.costPriceVnd,
         promptPrice: Boolean(variant.promptPrice),
       })),
       calculationMode: product.pricing?.calculationMode ?? 'ACTUAL_TIME',
@@ -601,7 +1396,15 @@ export function OwnerProductFormPage({ productId }: { productId?: string }) {
         ? { firstPeriodPrice: product.pricing.firstPeriod.priceVnd }
         : {}),
       specialWindows: (product.pricing?.specialWindows ?? []).map((window) => {
-        const item = {
+        const item: {
+          id?: string;
+          name: string;
+          priceVnd: number;
+          allDay: boolean;
+          startTime: string;
+          endTime: string;
+          weekdays: number[];
+        } = {
           name: window.name,
           priceVnd: window.priceVnd,
           allDay: window.startMinute === window.endMinute,
@@ -609,10 +1412,11 @@ export function OwnerProductFormPage({ productId }: { productId?: string }) {
           endTime: minuteToTime(window.endMinute),
           weekdays: maskToWeekdays(window.weekdaysMask),
         };
-        return window.id ? { id: window.id, ...item } : item;
+        if (isEdit && window.id) item.id = window.id;
+        return item;
       }),
     });
-  }, [detail.data, form, isEdit]);
+  }, [detail.data, form, isEdit, copyFromId]);
 
   const uploadImage = async (file: File) => {
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
@@ -644,7 +1448,7 @@ export function OwnerProductFormPage({ productId }: { productId?: string }) {
         throw new Error(payload.error?.message ?? 'Không thể tải ảnh.');
       form.setFieldValue('mediaId', payload.data.id);
       form.setFieldValue('avatarType', 'IMAGE');
-      messageApi.success('Đã tải ảnh đại diện.');
+      messageApi.success('Đã tải ảnh đại diện lên Cloudflare R2.');
     } catch (error) {
       messageApi.error(errorMessage(error, 'Không thể tải ảnh đại diện.'));
     } finally {
@@ -652,9 +1456,16 @@ export function OwnerProductFormPage({ productId }: { productId?: string }) {
     }
   };
 
+  const removeImage = () => {
+    form.setFieldValue('mediaId', null);
+    form.setFieldValue('avatarType', 'COLOR');
+    messageApi.info('Đã gỡ ảnh sản phẩm.');
+  };
+
   const save = async (values: ProductFormValues) => {
     setSaving(true);
     try {
+      const currentMediaId = values.mediaId || form.getFieldValue('mediaId') || null;
       const payload = {
         name: values.name,
         description: values.description || null,
@@ -662,8 +1473,8 @@ export function OwnerProductFormPage({ productId }: { productId?: string }) {
         categoryId: values.categoryId || null,
         unitId: values.productType === 'TIME' ? null : values.unitId || null,
         avatarType: values.avatarType,
-        avatarColor: values.avatarType === 'COLOR' ? values.avatarColor : null,
-        mediaId: values.avatarType === 'IMAGE' ? values.mediaId || null : null,
+        avatarColor: values.avatarColor || null,
+        mediaId: values.avatarType === 'IMAGE' ? currentMediaId : null,
         variants:
           values.productType === 'TIME'
             ? []
@@ -727,9 +1538,17 @@ export function OwnerProductFormPage({ productId }: { productId?: string }) {
           { method: 'PUT', headers: { 'X-CSRF-Token': authContext.data?.csrfToken ?? '' } },
         );
       }
-      await queryClient.invalidateQueries({ queryKey: PRODUCT_QUERY });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: PRODUCT_QUERY }),
+        queryClient.invalidateQueries({ queryKey: ['owner-product'] }),
+        queryClient.invalidateQueries({ queryKey: ['pos-catalog'] }),
+      ]);
       messageApi.success(isEdit ? 'Đã cập nhật mặt hàng.' : 'Đã thêm mặt hàng.');
-      navigate('/owner/catalog/products');
+      if (onBack) {
+        onBack();
+      } else {
+        navigate(`${baseRoute}/products`);
+      }
     } catch (error) {
       messageApi.error(errorMessage(error, 'Không thể lưu mặt hàng.'));
     } finally {
@@ -737,6 +1556,16 @@ export function OwnerProductFormPage({ productId }: { productId?: string }) {
     }
   };
 
+  if ((isEdit && !canEditProduct) || (!isEdit && !canCreateProduct)) {
+    return (
+      <Alert
+        type="warning"
+        showIcon
+        title={isEdit ? 'Không có quyền sửa mặt hàng' : 'Không có quyền tạo mặt hàng'}
+        description="Vai trò hiện tại chưa được cấp quyền cho thao tác này."
+      />
+    );
+  }
   if (isEdit && detail.isLoading) return <Skeleton active />;
   if (isEdit && detail.isError)
     return <Alert type="error" showIcon title="Không thể tải mặt hàng" />;
@@ -744,17 +1573,60 @@ export function OwnerProductFormPage({ productId }: { productId?: string }) {
   return (
     <div className="owner-catalog-form-page">
       {contextHolder}
-      <BackLink label="Quay lại danh sách mặt hàng" to="/owner/catalog/products" />
+      <BackLink
+        label="Quay lại danh sách mặt hàng"
+        to={onBack ? undefined : `${baseRoute}/products`}
+        onClick={onBack}
+      />
       <div className="owner-page-heading">
         <div>
           <Typography.Title level={2}>
-            {isEdit ? 'Chi tiết mặt hàng' : 'Thêm mặt hàng'}
+            {isEdit ? 'Chi tiết mặt hàng' : copyFromId ? 'Sao chép mặt hàng' : 'Thêm mặt hàng'}
           </Typography.Title>
           <Typography.Text type="secondary">
             Thông tin cốt lõi để mặt hàng xuất hiện trên POS.
           </Typography.Text>
         </div>
-        <Button onClick={() => navigate('/owner/catalog/products')}>Hủy</Button>
+        <Space wrap>
+          {isEdit && canDeleteProduct && (
+            <Popconfirm
+              title="Xóa mặt hàng này?"
+              description="Mặt hàng sẽ bị ngừng kinh doanh và không còn xuất hiện trên thực đơn bán hàng."
+              onConfirm={removeProduct}
+              okText="Xóa mặt hàng"
+              cancelText="Hủy"
+              okButtonProps={{ danger: true }}
+            >
+              <Button danger loading={deleting} icon={<DeleteOutlined />}>
+                Xóa mặt hàng
+              </Button>
+            </Popconfirm>
+          )}
+          {isEdit && (
+            <Button
+              icon={<CopyOutlined />}
+              onClick={() => navigate(`${baseRoute}/products/new?copyFrom=${productId}`)}
+            >
+              Sao chép
+            </Button>
+          )}
+          <Button
+            onClick={() => {
+              if (onBack) onBack();
+              else navigate(`${baseRoute}/products`);
+            }}
+          >
+            Hủy
+          </Button>
+          <Button
+            type="primary"
+            loading={saving}
+            icon={<SaveOutlined />}
+            onClick={() => form.submit()}
+          >
+            Lưu mặt hàng
+          </Button>
+        </Space>
       </div>
       <Form
         form={form}
@@ -799,11 +1671,16 @@ export function OwnerProductFormPage({ productId }: { productId?: string }) {
                       size="large"
                       allowClear
                       showSearch
+                      open={categorySelectOpen}
+                      onDropdownVisibleChange={setCategorySelectOpen}
                       optionFilterProp="label"
                       placeholder="Chọn danh mục"
                       searchValue={categorySearch}
                       onSearch={setCategorySearch}
-                      onChange={() => setCategorySearch('')}
+                      onChange={(val) => {
+                        form.setFieldValue('categoryId', val);
+                        setCategorySearch('');
+                      }}
                       dropdownRender={categoryDropdown}
                       options={(categories.data ?? [])
                         .filter((category) => category.status !== 'DISABLED')
@@ -821,8 +1698,18 @@ export function OwnerProductFormPage({ productId }: { productId?: string }) {
                       <Select
                         size="large"
                         showSearch
+                        allowClear
+                        open={unitSelectOpen}
+                        onDropdownVisibleChange={setUnitSelectOpen}
                         optionFilterProp="label"
-                        placeholder="Chọn đơn vị"
+                        placeholder="Chọn hoặc nhập đơn vị"
+                        searchValue={unitSearch}
+                        onSearch={setUnitSearch}
+                        onChange={(val) => {
+                          form.setFieldValue('unitId', val);
+                          setUnitSearch('');
+                        }}
+                        dropdownRender={unitDropdown}
                         options={(units.data ?? []).map((unit) => ({
                           value: unit.id,
                           label: unit.name,
@@ -1211,6 +2098,9 @@ export function OwnerProductFormPage({ productId }: { productId?: string }) {
           </Col>
           <Col xs={24} xl={8}>
             <Card title="Hình đại diện" className="owner-catalog-form-card">
+              <Form.Item name="mediaId" hidden>
+                <Input />
+              </Form.Item>
               <Form.Item name="avatarType">
                 <Radio.Group
                   options={[
@@ -1222,38 +2112,204 @@ export function OwnerProductFormPage({ productId }: { productId?: string }) {
               <Form.Item
                 noStyle
                 shouldUpdate={(prev, next) =>
-                  prev.avatarType !== next.avatarType || prev.mediaId !== next.mediaId
+                  prev.avatarType !== next.avatarType ||
+                  prev.mediaId !== next.mediaId ||
+                  prev.avatarColor !== next.avatarColor
                 }
               >
                 {({ getFieldValue }) =>
                   getFieldValue('avatarType') === 'IMAGE' ? (
-                    <div className="owner-image-upload-box">
+                    <div className="owner-image-single-container">
                       {getFieldValue('mediaId') ? (
-                        <img
-                          src={`/api/v1/media/${getFieldValue('mediaId')}`}
-                          alt="Ảnh đại diện mặt hàng"
-                          className="owner-product-image-preview"
-                        />
+                        <div className="owner-product-single-image-card">
+                          <div
+                            className="owner-product-image-preview-wrap"
+                            style={{
+                              background: getFieldValue('avatarColor') || '#ffffff',
+                              border: '1.5px solid #e2e8f0',
+                              borderRadius: 12,
+                              overflow: 'hidden',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            <img
+                              src={`/api/v1/media/${getFieldValue('mediaId')}`}
+                              alt="Ảnh đại diện mặt hàng"
+                              className="owner-product-image-preview"
+                              style={{
+                                backgroundColor: 'transparent',
+                                maxHeight: 180,
+                                objectFit: 'contain',
+                              }}
+                            />
+                            <div className="owner-product-image-badge">
+                              <CheckOutlined /> 1 ảnh duy nhất
+                            </div>
+                          </div>
+                          <div className="owner-product-image-actions">
+                            <Button
+                              icon={<ScissorOutlined />}
+                              disabled={uploading}
+                              onClick={() => {
+                                const currentMediaId = form.getFieldValue('mediaId');
+                                if (currentMediaId) {
+                                  setCropImageSrc(`/api/v1/media/${currentMediaId}`);
+                                  setCropperModalOpen(true);
+                                }
+                              }}
+                            >
+                              Căn chỉnh khung
+                            </Button>
+                            <Button
+                              icon={<CameraOutlined />}
+                              disabled={uploading}
+                              onClick={() => setCameraModalOpen(true)}
+                            >
+                              Chụp ảnh mới
+                            </Button>
+                            <Button
+                              icon={<LinkOutlined />}
+                              disabled={uploading}
+                              onClick={() => setUrlModalOpen(true)}
+                            >
+                              Đổi từ URL
+                            </Button>
+                            <Button
+                              icon={<UploadOutlined />}
+                              disabled={uploading}
+                              onClick={() => fileInputRef.current?.click()}
+                            >
+                              Đổi ảnh khác
+                            </Button>
+                            <Popconfirm
+                              title="Gỡ ảnh này?"
+                              description="Mặt hàng sẽ chuyển về sử dụng màu sắc đại diện."
+                              onConfirm={removeImage}
+                              okText="Gỡ ảnh"
+                              cancelText="Hủy"
+                            >
+                              <Button danger icon={<DeleteOutlined />} disabled={uploading}>
+                                Xóa ảnh
+                              </Button>
+                            </Popconfirm>
+                          </div>
+                        </div>
                       ) : (
-                        <div className="owner-product-image-placeholder">Chưa có ảnh</div>
+                        <div className="owner-product-empty-image-box">
+                          <div className="owner-product-image-placeholder-icon">
+                            <PictureOutlined style={{ fontSize: 36, color: '#94a3b8' }} />
+                          </div>
+                          <div className="owner-product-empty-image-title">
+                            Chưa có ảnh đại diện
+                          </div>
+                          <Typography.Text
+                            type="secondary"
+                            style={{ fontSize: 13, display: 'block', marginBottom: 12 }}
+                          >
+                            Chỉ lưu 1 ảnh duy nhất. Bạn có thể dán link URL, chụp từ camera hoặc tải
+                            ảnh từ máy.
+                          </Typography.Text>
+                          <div className="owner-image-upload-cta-row">
+                            <Button
+                              type="primary"
+                              icon={<LinkOutlined />}
+                              disabled={uploading}
+                              onClick={() => setUrlModalOpen(true)}
+                            >
+                              Dán URL ảnh
+                            </Button>
+                            <Button
+                              icon={<CameraOutlined />}
+                              disabled={uploading}
+                              onClick={() => setCameraModalOpen(true)}
+                            >
+                              Chụp từ Camera
+                            </Button>
+                            <Button
+                              icon={<UploadOutlined />}
+                              loading={uploading}
+                              onClick={() => fileInputRef.current?.click()}
+                            >
+                              {uploading ? 'Đang tải...' : 'Tải tệp từ máy'}
+                            </Button>
+                          </div>
+                        </div>
                       )}
-                      <label className="ant-btn ant-btn-default owner-image-upload-button">
-                        <UploadOutlined /> {uploading ? 'Đang tải...' : 'Tải ảnh lên'}
-                        <input
-                          type="file"
-                          accept="image/png,image/jpeg,image/webp"
-                          hidden
-                          disabled={uploading}
-                          onChange={(event) => {
-                            const file = event.target.files?.[0];
-                            if (file) void uploadImage(file);
-                            event.currentTarget.value = '';
-                          }}
-                        />
-                      </label>
-                      <Typography.Text type="secondary">
-                        PNG, JPEG hoặc WebP, tối đa 5 MB.
+
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        hidden
+                        disabled={uploading}
+                        onChange={(event) => {
+                          const file = event.target.files?.[0];
+                          if (file) {
+                            if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+                              messageApi.error('Chỉ hỗ trợ PNG, JPEG hoặc WebP.');
+                              return;
+                            }
+                            if (file.size > 10 * 1024 * 1024) {
+                              messageApi.error('Ảnh không được vượt quá 10 MB.');
+                              return;
+                            }
+                            const reader = new FileReader();
+                            reader.addEventListener(
+                              'load',
+                              (e) => {
+                                if (typeof e.target?.result === 'string') {
+                                  setCropImageSrc(e.target.result);
+                                  setCropperModalOpen(true);
+                                }
+                              },
+                              { once: true },
+                            );
+                            reader.readAsDataURL(file);
+                          }
+                          event.currentTarget.value = '';
+                        }}
+                      />
+
+                      <Typography.Text
+                        type="secondary"
+                        style={{
+                          fontSize: 12,
+                          display: 'block',
+                          textAlign: 'center',
+                          marginTop: 10,
+                          marginBottom: 12,
+                        }}
+                      >
+                        Lưu lên Cloudflare R2 · PNG, JPEG hoặc WebP (tối đa 5 MB).
                       </Typography.Text>
+
+                      <div
+                        style={{ marginTop: 14, paddingTop: 14, borderTop: '1px dashed #e2e8f0' }}
+                      >
+                        <Form.Item
+                          name="avatarColor"
+                          label="Màu nền ảnh (hữu ích cho ảnh PNG trong suốt / không nền)"
+                          tooltip="Màu này sẽ làm nền phía sau ảnh sản phẩm trên thực đơn và trang gọi món."
+                        >
+                          <Radio.Group className="owner-avatar-grid">
+                            {avatarColors.map((color) => (
+                              <Radio.Button
+                                key={color}
+                                value={color}
+                                style={{
+                                  background: color,
+                                  border: color === '#ffffff' ? '1.5px solid #cbd5e1' : undefined,
+                                }}
+                                aria-label={`Màu ${color}`}
+                              >
+                                <span />
+                              </Radio.Button>
+                            ))}
+                          </Radio.Group>
+                        </Form.Item>
+                      </div>
                     </div>
                   ) : (
                     <Form.Item name="avatarColor" label="Chọn màu hiển thị">
@@ -1262,7 +2318,10 @@ export function OwnerProductFormPage({ productId }: { productId?: string }) {
                           <Radio.Button
                             key={color}
                             value={color}
-                            style={{ background: color }}
+                            style={{
+                              background: color,
+                              border: color === '#ffffff' ? '1.5px solid #cbd5e1' : undefined,
+                            }}
                             aria-label={`Màu ${color}`}
                           >
                             <span />
@@ -1274,6 +2333,39 @@ export function OwnerProductFormPage({ productId }: { productId?: string }) {
                 }
               </Form.Item>
             </Card>
+            <CameraCaptureModal
+              open={cameraModalOpen}
+              onClose={() => setCameraModalOpen(false)}
+              onSnap={(dataUrl) => {
+                setCropImageSrc(dataUrl);
+                setCameraModalOpen(false);
+                setCropperModalOpen(true);
+              }}
+              onCapture={uploadImage}
+            />
+            <ImageUrlModal
+              open={urlModalOpen}
+              csrfToken={authContext.data?.csrfToken}
+              onClose={() => setUrlModalOpen(false)}
+              onSuccess={(dataUrl) => {
+                setCropImageSrc(dataUrl);
+                setUrlModalOpen(false);
+                setCropperModalOpen(true);
+              }}
+            />
+            <ImageCropperModal
+              open={cropperModalOpen}
+              imageSrc={cropImageSrc}
+              onClose={() => {
+                setCropperModalOpen(false);
+                setCropImageSrc(null);
+              }}
+              onConfirm={async (file) => {
+                await uploadImage(file);
+                setCropperModalOpen(false);
+                setCropImageSrc(null);
+              }}
+            />
             <Card title="Thông tin hệ thống" className="owner-catalog-form-card">
               <Typography.Paragraph type="secondary" style={{ margin: 0 }}>
                 Mã mặt hàng (SKU) và các biến thể giá sẽ được hệ thống tự động sinh và quản lý theo
@@ -1282,45 +2374,96 @@ export function OwnerProductFormPage({ productId }: { productId?: string }) {
             </Card>
           </Col>
         </Row>
-        <div className="owner-form-actions">
-          <Button onClick={() => navigate('/owner/catalog/products')}>Hủy</Button>
-          <Button type="primary" htmlType="submit" loading={saving} icon={<SaveOutlined />}>
-            Lưu mặt hàng
-          </Button>
+        <div className="owner-form-actions owner-sticky-form-bar">
+          <div className="owner-sticky-form-bar__left">
+            {isEdit && canDeleteProduct && (
+              <Popconfirm
+                title="Xóa mặt hàng này?"
+                description="Mặt hàng sẽ bị ngừng kinh doanh và không còn xuất hiện trên thực đơn bán hàng."
+                onConfirm={removeProduct}
+                okText="Xóa mặt hàng"
+                cancelText="Hủy"
+                okButtonProps={{ danger: true }}
+              >
+                <Button danger loading={deleting} icon={<DeleteOutlined />}>
+                  Xóa mặt hàng
+                </Button>
+              </Popconfirm>
+            )}
+            {isEdit && canCreateProduct && (
+              <Button
+                icon={<CopyOutlined />}
+                onClick={() => navigate(`${baseRoute}/products/new?copyFrom=${productId}`)}
+              >
+                Sao chép
+              </Button>
+            )}
+          </div>
+          <div className="owner-sticky-form-bar__right">
+            <Button
+              size="large"
+              onClick={() => {
+                if (onBack) onBack();
+                else navigate(`${baseRoute}/products`);
+              }}
+            >
+              Hủy
+            </Button>
+            <Button
+              type="primary"
+              size="large"
+              htmlType="submit"
+              loading={saving}
+              icon={<SaveOutlined />}
+            >
+              Lưu mặt hàng
+            </Button>
+          </div>
         </div>
       </Form>
-      <Modal
-        title="Thêm danh mục nhanh"
-        open={categoryModalOpen}
-        onCancel={() => setCategoryModalOpen(false)}
-        okText="Thêm danh mục"
-        cancelText="Hủy"
-        onOk={() => categoryForm.submit()}
-      >
-        <Form form={categoryForm} layout="vertical" onFinish={createCategory}>
-          <Form.Item
-            name="name"
-            label="Tên danh mục"
-            rules={[{ required: true, message: 'Vui lòng nhập tên danh mục.' }]}
-          >
-            <Input maxLength={160} />
-          </Form.Item>
-        </Form>
-      </Modal>
     </div>
   );
 }
 
-export function OwnerCategoryListPage() {
+export function OwnerCategoryListPage({
+  baseRoute = '/owner/catalog',
+  userPermissions,
+  onBack,
+}: {
+  baseRoute?: string;
+  userPermissions?: string[] | undefined;
+  onBack?: () => void;
+} = {}) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [messageApi, contextHolder] = message.useMessage();
   const [search, setSearch] = useState('');
   const [open, setOpen] = useState(false);
   const [form] = Form.useForm<{ name: string }>();
+  const requestedPermissions = userPermissions ?? [];
+  const canView =
+    userPermissions === undefined ||
+    requestedPermissions.some((permission) =>
+      [
+        'catalog.manage',
+        'catalog.categories.view',
+        'catalog.categories.create',
+        'catalog.categories.edit',
+        'catalog.categories.delete',
+      ].includes(permission),
+    );
+  const canCreate =
+    userPermissions === undefined ||
+    requestedPermissions.includes('catalog.categories.create') ||
+    requestedPermissions.includes('catalog.manage');
+  const canEdit =
+    userPermissions === undefined ||
+    requestedPermissions.includes('catalog.categories.edit') ||
+    requestedPermissions.includes('catalog.manage');
   const categories = useQuery({
     queryKey: CATEGORY_QUERY,
     queryFn: () => apiRequest<Category[]>('/api/v1/owner/catalog/categories'),
+    enabled: canView,
   });
   const rows = (categories.data ?? []).filter(
     (category) =>
@@ -1328,6 +2471,7 @@ export function OwnerCategoryListPage() {
       category.name.toLowerCase().includes(search.trim().toLowerCase()),
   );
   const create = async ({ name }: { name: string }) => {
+    if (!canCreate) return;
     const context = await apiRequest<AuthContextResponse>('/api/v1/auth/context');
     try {
       await jsonRequest(
@@ -1343,10 +2487,24 @@ export function OwnerCategoryListPage() {
       messageApi.error(errorMessage(error, 'Không thể tạo danh mục.'));
     }
   };
+  if (!canView) {
+    return (
+      <Alert
+        type="warning"
+        showIcon
+        title="Không có quyền xem danh mục"
+        description="Vai trò hiện tại chưa được cấp quyền xem danh mục."
+      />
+    );
+  }
   return (
     <div className="owner-catalog-page">
       {contextHolder}
-      <BackLink label="Quay lại mặt hàng" to="/owner/catalog/products" />
+      <BackLink
+        label="Quay lại mặt hàng"
+        to={onBack ? undefined : `${baseRoute}/products`}
+        onClick={onBack}
+      />
       <div className="owner-catalog-heading">
         <div>
           <Typography.Title level={2}>Danh mục</Typography.Title>
@@ -1354,9 +2512,11 @@ export function OwnerCategoryListPage() {
             Nhóm các mặt hàng để tìm nhanh trên POS.
           </Typography.Text>
         </div>
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => setOpen(true)}>
-          Tạo danh mục
-        </Button>
+        {canCreate ? (
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => setOpen(true)}>
+            Tạo danh mục
+          </Button>
+        ) : null}
       </div>
       <Card className="owner-catalog-card">
         <Input
@@ -1380,14 +2540,17 @@ export function OwnerCategoryListPage() {
               {
                 title: 'Danh mục',
                 dataIndex: 'name',
-                render: (name, category) => (
-                  <Button
-                    type="link"
-                    onClick={() => navigate(`/owner/catalog/categories/${category.id}`)}
-                  >
-                    {name}
-                  </Button>
-                ),
+                render: (name, category) =>
+                  canEdit ? (
+                    <Button
+                      type="link"
+                      onClick={() => navigate(`${baseRoute}/categories/${category.id}`)}
+                    >
+                      {name}
+                    </Button>
+                  ) : (
+                    name
+                  ),
               },
               {
                 title: 'Số lượng mặt hàng',
@@ -1398,15 +2561,16 @@ export function OwnerCategoryListPage() {
               {
                 title: 'Thao tác',
                 align: 'right',
-                render: (_, category) => (
-                  <Button
-                    type="link"
-                    icon={<EditOutlined />}
-                    onClick={() => navigate(`/owner/catalog/categories/${category.id}`)}
-                  >
-                    Xem và sửa
-                  </Button>
-                ),
+                render: (_, category) =>
+                  canEdit ? (
+                    <Button
+                      type="link"
+                      icon={<EditOutlined />}
+                      onClick={() => navigate(`${baseRoute}/categories/${category.id}`)}
+                    >
+                      Xem và sửa
+                    </Button>
+                  ) : null,
               },
             ]}
           />
@@ -1434,16 +2598,46 @@ export function OwnerCategoryListPage() {
   );
 }
 
-export function OwnerCategoryDetailPage({ categoryId }: { categoryId: string }) {
+export function OwnerCategoryDetailPage({
+  categoryId,
+  baseRoute = '/owner/catalog',
+  userPermissions,
+  onBack,
+}: {
+  categoryId: string;
+  baseRoute?: string;
+  userPermissions?: string[] | undefined;
+  onBack?: () => void;
+}) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [messageApi, contextHolder] = message.useMessage();
   const [name, setName] = useState('');
   const [search, setSearch] = useState('');
   const [saving, setSaving] = useState(false);
+  const requestedPermissions = userPermissions ?? [];
+  const canView =
+    userPermissions === undefined ||
+    requestedPermissions.some((permission) =>
+      [
+        'catalog.manage',
+        'catalog.categories.view',
+        'catalog.categories.edit',
+        'catalog.categories.delete',
+      ].includes(permission),
+    );
+  const canEdit =
+    userPermissions === undefined ||
+    requestedPermissions.includes('catalog.categories.edit') ||
+    requestedPermissions.includes('catalog.manage');
+  const canDelete =
+    userPermissions === undefined ||
+    requestedPermissions.includes('catalog.categories.delete') ||
+    requestedPermissions.includes('catalog.manage');
   const categories = useQuery({
     queryKey: CATEGORY_QUERY,
     queryFn: () => apiRequest<Category[]>('/api/v1/owner/catalog/categories'),
+    enabled: canView,
   });
   const products = useQuery({
     queryKey: ['owner-category-products', categoryId, search],
@@ -1451,6 +2645,7 @@ export function OwnerCategoryDetailPage({ categoryId }: { categoryId: string }) 
       apiRequest<ProductSummary[]>(
         `/api/v1/owner/catalog/categories/${categoryId}/products?q=${encodeURIComponent(search)}`,
       ),
+    enabled: canView,
   });
   const category = categories.data?.find((item) => item.id === categoryId);
   useEffect(() => {
@@ -1482,17 +2677,35 @@ export function OwnerCategoryDetailPage({ categoryId }: { categoryId: string }) 
       });
       await queryClient.invalidateQueries({ queryKey: CATEGORY_QUERY });
       messageApi.success('Đã xóa danh mục.');
-      navigate('/owner/catalog/categories');
+      if (onBack) {
+        onBack();
+      } else {
+        navigate(`${baseRoute}/categories`);
+      }
     } catch (error) {
       messageApi.error(errorMessage(error, 'Không thể xóa danh mục.'));
     }
   };
+  if (!canView) {
+    return (
+      <Alert
+        type="warning"
+        showIcon
+        title="Không có quyền xem danh mục"
+        description="Vai trò hiện tại chưa được cấp quyền xem danh mục."
+      />
+    );
+  }
   if (!category && categories.isLoading) return <Skeleton active />;
   if (!category) return <Alert type="error" showIcon title="Không tìm thấy danh mục" />;
   return (
     <div className="owner-catalog-page">
       {contextHolder}
-      <BackLink label="Quay lại danh mục" to="/owner/catalog/categories" />
+      <BackLink
+        label="Quay lại danh mục"
+        to={onBack ? undefined : `${baseRoute}/categories`}
+        onClick={onBack}
+      />
       <div className="owner-page-heading">
         <div>
           <Typography.Title level={2}>Chi tiết danh mục</Typography.Title>
@@ -1501,20 +2714,24 @@ export function OwnerCategoryDetailPage({ categoryId }: { categoryId: string }) 
           </Typography.Text>
         </div>
         <Space>
-          <Popconfirm
-            title="Xóa danh mục này?"
-            description="Chỉ xóa được danh mục không còn mặt hàng đang bán."
-            onConfirm={remove}
-            okText="Xóa"
-            cancelText="Hủy"
-          >
-            <Button danger icon={<DeleteOutlined />}>
-              Xóa
+          {canDelete ? (
+            <Popconfirm
+              title="Xóa danh mục này?"
+              description="Chỉ xóa được danh mục không còn mặt hàng đang bán."
+              onConfirm={remove}
+              okText="Xóa"
+              cancelText="Hủy"
+            >
+              <Button danger icon={<DeleteOutlined />}>
+                Xóa
+              </Button>
+            </Popconfirm>
+          ) : null}
+          {canEdit ? (
+            <Button type="primary" loading={saving} icon={<SaveOutlined />} onClick={save}>
+              Lưu
             </Button>
-          </Popconfirm>
-          <Button type="primary" loading={saving} icon={<SaveOutlined />} onClick={save}>
-            Lưu
-          </Button>
+          ) : null}
         </Space>
       </div>
       <Row gutter={[20, 20]}>
@@ -1528,6 +2745,7 @@ export function OwnerCategoryDetailPage({ categoryId }: { categoryId: string }) 
             <Input
               value={name}
               onChange={(event) => setName(event.target.value)}
+              disabled={!canEdit}
               maxLength={160}
               className="owner-category-name-input"
             />
@@ -1557,12 +2775,7 @@ export function OwnerCategoryDetailPage({ categoryId }: { categoryId: string }) 
                     render: (value, product) => (
                       <Space>
                         <ProductAvatar product={product} size={32} />
-                        <Button
-                          type="link"
-                          onClick={() => navigate(`/owner/catalog/products/${product.id}`)}
-                        >
-                          {value}
-                        </Button>
+                        <Typography.Text>{value}</Typography.Text>
                       </Space>
                     ),
                   },

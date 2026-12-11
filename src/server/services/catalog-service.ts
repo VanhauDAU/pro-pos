@@ -9,6 +9,7 @@ import { AppError } from '@server/lib/app-error';
 import { CatalogRepository } from '@server/repositories/catalog-repository';
 import { validatePricingConfig } from '@domain/pricing/validation';
 import { AuditRepository, type AuditContext } from '@server/repositories/audit-repository';
+import { MediaService } from '@server/services/media-service';
 
 type ProductInput = z.input<typeof createProductSchema>;
 type PricingInput = z.infer<typeof pricingConfigSchema>;
@@ -100,6 +101,24 @@ export class CatalogService {
     return { id: unitId, deleted: true };
   }
 
+  async seedDefaultUnits(storeId: string, auditContext?: AuditContext) {
+    const now = Date.now();
+    const result = await this.repository.seedDefaultUnits(storeId, now);
+    if (auditContext && result.insertedCount > 0) {
+      await new AuditRepository(this.env.DB).record({
+        storeId,
+        context: auditContext,
+        action: 'UNITS_SEEDED',
+        entityType: 'STORE',
+        entityId: storeId,
+        before: null,
+        after: { insertedCount: result.insertedCount },
+        now,
+      });
+    }
+    return result;
+  }
+
   async createNamed(
     storeId: string,
     table: 'areas' | 'categories' | 'units',
@@ -142,7 +161,7 @@ export class CatalogService {
 
   async updateNamed(
     storeId: string,
-    table: 'categories' | 'units',
+    table: 'areas' | 'categories' | 'units',
     id: string,
     name: string,
     auditContext?: AuditContext,
@@ -157,8 +176,8 @@ export class CatalogService {
       await new AuditRepository(this.env.DB).record({
         storeId,
         context: auditContext,
-        action: `${table === 'categories' ? 'CATEGORY' : 'UNIT'}_UPDATED`,
-        entityType: table === 'categories' ? 'CATEGORY' : 'UNIT',
+        action: `${table === 'categories' ? 'CATEGORY' : table === 'areas' ? 'AREA' : 'UNIT'}_UPDATED`,
+        entityType: table === 'categories' ? 'CATEGORY' : table === 'areas' ? 'AREA' : 'UNIT',
         entityId: id,
         before,
         after: { name: name.trim() },
@@ -209,6 +228,8 @@ export class CatalogService {
           name: string;
           status: 'AVAILABLE' | 'OCCUPIED';
           sortOrder: number;
+          timeProductId: string | null;
+          timeProductName: string | null;
         }>;
       }
     >();
@@ -225,6 +246,8 @@ export class CatalogService {
           name: row.tableName,
           status: row.tableStatus,
           sortOrder: row.tableSortOrder,
+          timeProductId: row.timeProductId,
+          timeProductName: row.timeProductName,
         });
       }
       layouts.set(row.areaId, layout);
@@ -274,7 +297,7 @@ export class CatalogService {
 
   async updateTable(storeId: string, tableId: string, name: string, auditContext?: AuditContext) {
     const before = await this.repository.findServiceTable(storeId, tableId);
-    if (!before || before.status === 'DISABLED') {
+    if (!before) {
       throw new AppError('SERVICE_TABLE_NOT_FOUND', 'Không tìm thấy bàn/phòng.', 404);
     }
     const now = Date.now();
@@ -294,16 +317,106 @@ export class CatalogService {
     return { id: tableId, updated: true };
   }
 
+  async updateTableStatus(
+    storeId: string,
+    tableId: string,
+    status: 'AVAILABLE' | 'DISABLED',
+    auditContext?: AuditContext,
+  ) {
+    const before = await this.repository.findServiceTable(storeId, tableId);
+    if (!before) {
+      throw new AppError('SERVICE_TABLE_NOT_FOUND', 'Không tìm thấy bàn/phòng.', 404);
+    }
+    if (status === 'DISABLED' && before.status === 'OCCUPIED') {
+      throw new AppError('SERVICE_TABLE_OCCUPIED', 'Không thể tạm ngưng bàn đang sử dụng.', 409);
+    }
+    const now = Date.now();
+    await this.repository.updateServiceTableStatus(storeId, tableId, status, now);
+    if (auditContext) {
+      await new AuditRepository(this.env.DB).record({
+        storeId,
+        context: auditContext,
+        action: status === 'DISABLED' ? 'SERVICE_TABLE_DISABLED' : 'SERVICE_TABLE_RESTORED',
+        entityType: 'SERVICE_TABLE',
+        entityId: tableId,
+        before: { status: before.status },
+        after: { status },
+        now,
+      });
+    }
+    return { id: tableId, status, updated: true };
+  }
+
+  async updateTablePricing(
+    storeId: string,
+    tableId: string,
+    timeProductId: string | null | undefined,
+    auditContext?: AuditContext,
+  ) {
+    const table = await this.repository.findServiceTablePricing(storeId, tableId);
+    if (!table || table.status === 'DISABLED') {
+      throw new AppError('SERVICE_TABLE_NOT_FOUND', 'Không tìm thấy bàn/phòng.', 404);
+    }
+    if (table.status === 'OCCUPIED') {
+      throw new AppError(
+        'SERVICE_TABLE_OCCUPIED',
+        'Không thể đổi bảng giá khi bàn đang dùng.',
+        409,
+      );
+    }
+    const now = Date.now();
+    let effectiveProductId: string;
+
+    if (!timeProductId) {
+      effectiveProductId = `area-layout-product:${storeId}`;
+      await this.env.DB.prepare(
+        `INSERT OR IGNORE INTO products (
+          id, store_id, name, product_type, status, is_system, created_at, updated_at
+        ) VALUES (?, ?, 'Cấu hình bàn/phòng', 'TIME', 'ACTIVE', 1, ?, ?)`,
+      )
+        .bind(effectiveProductId, storeId, now, now)
+        .run();
+    } else {
+      const product = await this.repository.findTimeProduct(storeId, timeProductId);
+      if (!product || product.status !== 'ACTIVE') {
+        throw new AppError('TIME_PRODUCT_NOT_FOUND', 'Không tìm thấy mặt hàng tính giờ.', 404);
+      }
+      if (!(await this.repository.getPricingConfig(storeId, timeProductId))) {
+        throw new AppError('TABLE_PRICING_MISSING', 'Mặt hàng tính giờ chưa có bảng giá.', 422);
+      }
+      effectiveProductId = timeProductId;
+    }
+
+    await this.repository.updateServiceTablePricing(storeId, tableId, effectiveProductId, now);
+    if (auditContext) {
+      await new AuditRepository(this.env.DB).record({
+        storeId,
+        context: auditContext,
+        action: 'SERVICE_TABLE_PRICING_UPDATED',
+        entityType: 'SERVICE_TABLE',
+        entityId: tableId,
+        before: { timeProductId: table.timeProductId },
+        after: { timeProductId: timeProductId ?? null },
+        now,
+      });
+    }
+    return { id: tableId, timeProductId: timeProductId ?? null, updated: true };
+  }
+
   async deleteTable(storeId: string, tableId: string, auditContext?: AuditContext) {
     const before = await this.repository.findServiceTable(storeId, tableId);
-    if (!before || before.status === 'DISABLED') {
+    if (!before) {
       throw new AppError('SERVICE_TABLE_NOT_FOUND', 'Không tìm thấy bàn/phòng.', 404);
     }
     if (before.status === 'OCCUPIED') {
       throw new AppError('SERVICE_TABLE_OCCUPIED', 'Không thể xóa bàn/phòng đang sử dụng.', 409);
     }
     const now = Date.now();
-    await this.repository.disableServiceTable(storeId, tableId, now);
+    try {
+      await this.repository.deleteServiceTable(storeId, tableId);
+    } catch {
+      await this.repository.disableServiceTable(storeId, tableId, now);
+    }
     if (auditContext) {
       await new AuditRepository(this.env.DB).record({
         storeId,
@@ -312,11 +425,43 @@ export class CatalogService {
         entityType: 'SERVICE_TABLE',
         entityId: tableId,
         before: { name: before.name, areaId: before.areaId, status: before.status },
-        after: { status: 'DISABLED' },
+        after: { status: 'DELETED' },
         now,
       });
     }
     return { id: tableId, deleted: true };
+  }
+
+  async reorderAreas(storeId: string, areaIds: string[], auditContext?: AuditContext) {
+    const current = await this.repository.listActiveAreaIds(storeId);
+    const currentIds = current.results.map((area) => area.id);
+    const requestedIds = new Set(areaIds);
+    if (
+      currentIds.length === 0 ||
+      currentIds.length !== areaIds.length ||
+      currentIds.some((areaId) => !requestedIds.has(areaId))
+    ) {
+      throw new AppError(
+        'AREA_ORDER_INVALID',
+        'Danh sách sắp xếp phải chứa đầy đủ các khu vực.',
+        422,
+      );
+    }
+    const now = Date.now();
+    await this.repository.reorderAreas({ storeId, areaIds, now });
+    if (auditContext) {
+      await new AuditRepository(this.env.DB).record({
+        storeId,
+        context: auditContext,
+        action: 'AREAS_REORDERED',
+        entityType: 'AREA',
+        entityId: storeId,
+        before: { areaIds: currentIds },
+        after: { areaIds },
+        now,
+      });
+    }
+    return { areaIds };
   }
 
   async reorderTables(
@@ -537,6 +682,11 @@ export class CatalogService {
       }),
       now,
     });
+    const oldMediaId = before.mediaId;
+    const newMediaId = input.mediaId ?? null;
+    if (oldMediaId && oldMediaId !== newMediaId) {
+      new MediaService(this.env).remove(storeId, oldMediaId).catch(() => {});
+    }
     if (auditContext) {
       await new AuditRepository(this.env.DB).record({
         storeId,
@@ -645,19 +795,105 @@ export class CatalogService {
     return result;
   }
 
+  async createTablesBatch(input: {
+    storeId: string;
+    areaId: string;
+    timeProductId?: string | null | undefined;
+    tables: Array<{ name: string; sortOrder?: number | undefined }>;
+    auditContext?: AuditContext | undefined;
+  }) {
+    const now = Date.now();
+    const timeProductId = input.timeProductId || `area-layout-product:${input.storeId}`;
+
+    if (timeProductId === `area-layout-product:${input.storeId}`) {
+      await this.env.DB.prepare(
+        `INSERT OR IGNORE INTO products (
+          id, store_id, name, product_type, status, is_system, created_at, updated_at
+        ) VALUES (?, ?, 'Cấu hình bàn/phòng', 'TIME', 'ACTIVE', 1, ?, ?)`,
+      )
+        .bind(timeProductId, input.storeId, now, now)
+        .run();
+    }
+
+    const tableItems = input.tables.map((table, index) => ({
+      id: crypto.randomUUID(),
+      name: table.name.trim(),
+      sortOrder: table.sortOrder ?? index + 1,
+    }));
+
+    const results = await this.repository.createServiceTablesBatch({
+      storeId: input.storeId,
+      areaId: input.areaId,
+      timeProductId,
+      tables: tableItems,
+      now,
+    });
+
+    const totalCreated = results.reduce((sum, item) => sum + (item.meta?.changes ?? 0), 0);
+    if (totalCreated !== tableItems.length) {
+      throw new AppError(
+        'TABLE_REFERENCE_INVALID',
+        'Khu vực hoặc mặt hàng tính giờ không khả dụng.',
+        422,
+      );
+    }
+
+    if (input.auditContext) {
+      await new AuditRepository(this.env.DB).record({
+        storeId: input.storeId,
+        context: input.auditContext,
+        action: 'SERVICE_TABLE_CREATED',
+        entityType: 'SERVICE_TABLE',
+        entityId: input.areaId,
+        before: null,
+        after: {
+          areaId: input.areaId,
+          timeProductId,
+          count: tableItems.length,
+          tables: tableItems.map((t) => ({ id: t.id, name: t.name })),
+          status: 'AVAILABLE',
+        },
+        now,
+      });
+    }
+
+    return {
+      count: tableItems.length,
+      tables: tableItems.map((t) => ({ id: t.id, name: t.name })),
+    };
+  }
+
   async createTable(input: {
     storeId: string;
     areaId: string;
-    timeProductId: string;
+    timeProductId?: string | null | undefined;
     name: string;
-    sortOrder: number;
-    auditContext?: AuditContext;
+    sortOrder?: number | undefined;
+    auditContext?: AuditContext | undefined;
   }) {
     const id = crypto.randomUUID();
+    const now = Date.now();
+    const sortOrder = input.sortOrder ?? 0;
+    const timeProductId = input.timeProductId || `area-layout-product:${input.storeId}`;
+
+    if (timeProductId === `area-layout-product:${input.storeId}`) {
+      await this.env.DB.prepare(
+        `INSERT OR IGNORE INTO products (
+          id, store_id, name, product_type, status, is_system, created_at, updated_at
+        ) VALUES (?, ?, 'Cấu hình bàn/phòng', 'TIME', 'ACTIVE', 1, ?, ?)`,
+      )
+        .bind(timeProductId, input.storeId, now, now)
+        .run();
+    }
+
     const result = await this.repository.createServiceTable({
       id,
-      ...input,
-      now: Date.now(),
+      storeId: input.storeId,
+      areaId: input.areaId,
+      timeProductId,
+      name: input.name.trim(),
+      sortOrder,
+      now,
     });
     if ((result.meta.changes ?? 0) !== 1) {
       throw new AppError(
@@ -676,14 +912,14 @@ export class CatalogService {
         before: null,
         after: {
           areaId: input.areaId,
-          timeProductId: input.timeProductId,
+          timeProductId,
           name: input.name.trim(),
           status: 'AVAILABLE',
         },
-        now: Date.now(),
+        now,
       });
     }
-    return { id };
+    return { id, name: input.name.trim() };
   }
 
   listTables(storeId: string) {

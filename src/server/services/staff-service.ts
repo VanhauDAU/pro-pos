@@ -11,23 +11,14 @@ import type { z } from 'zod';
 const DEFAULT_EMPLOYEE_PERMISSIONS = [
   'table.view',
   'table.open',
-  'order.manage',
+  'order.create',
   'checkout.complete',
   'invoice.view',
   'invoice.print',
 ];
 
 function expandRuntimePermissions(permissionKeys: string[]) {
-  const expanded = new Set(permissionKeys);
-  if (expanded.has('order.create')) {
-    expanded.add('table.view');
-    expanded.add('table.open');
-    expanded.add('order.manage');
-  }
-  if (permissionKeys.some((key) => key.startsWith('catalog.'))) expanded.add('catalog.manage');
-  if (permissionKeys.some((key) => key.startsWith('staff.employees.')))
-    expanded.add('staff.manage');
-  return [...expanded];
+  return [...new Set(permissionKeys)];
 }
 
 export class StaffService {
@@ -89,11 +80,12 @@ export class StaffService {
         now: Date.now(),
       });
     } catch (error) {
-      if (
-        error instanceof Error &&
-        error.message.includes('UNIQUE constraint failed: users.username')
-      ) {
-        throw new AppError('USERNAME_CONFLICT', 'Tên đăng nhập đã tồn tại.', 409);
+      if (error instanceof Error && error.message.includes('UNIQUE constraint failed:')) {
+        throw new AppError(
+          'USERNAME_CONFLICT',
+          'Tên đăng nhập đã tồn tại trong cửa hàng này.',
+          409,
+        );
       }
       throw error;
     }
@@ -120,26 +112,61 @@ export class StaffService {
   }
 
   async listEmployees(storeId: string) {
+    let onlineUserIds: string[] = [];
+    try {
+      if (this.env.STORE_REALTIME) {
+        onlineUserIds =
+          await this.env.STORE_REALTIME.getByName(storeId).listConnectedUserIds(storeId);
+      }
+    } catch {
+      // Graceful fallback if DO binding is absent or in tests
+    }
+
+    const now = Date.now();
     const result = await this.repository.listEmployees(storeId);
-    return result.results.map((row) =>
-      Object.assign(row, {
+    return result.results.map((row) => {
+      const lastSeen =
+        row.lastSeenAt !== null && row.lastSeenAt !== undefined ? Number(row.lastSeenAt) : null;
+      const isConnected = onlineUserIds.includes(row.id);
+      const isRecent = lastSeen !== null && now - lastSeen < 2 * 60 * 1000;
+      const isOnline = row.status === 'ACTIVE' && (isConnected || isRecent);
+      return {
+        ...row,
         permissionKeys:
           typeof row.permissionKeys === 'string' && row.permissionKeys.length > 0
             ? row.permissionKeys.split(',')
             : [],
-      }),
-    );
+        isOnline,
+        lastSeenAt: lastSeen,
+      };
+    });
   }
 
   async getEmployee(storeId: string, userId: string) {
     const employee = await this.repository.getEmployee(storeId, userId);
     if (!employee) throw new AppError('EMPLOYEE_NOT_FOUND', 'Không tìm thấy nhân viên.', 404);
+    let isConnected = false;
+    try {
+      if (this.env.STORE_REALTIME) {
+        const online =
+          await this.env.STORE_REALTIME.getByName(storeId).listConnectedUserIds(storeId);
+        isConnected = online.includes(userId);
+      }
+    } catch {
+      // Graceful fallback
+    }
+    const now = Date.now();
+    const lastSeen = employee.lastSeenAt ? Number(employee.lastSeenAt) : null;
+    const isRecent = lastSeen !== null && now - lastSeen < 2 * 60 * 1000;
+    const status =
+      employee.userStatus === 'ACTIVE' && employee.membershipStatus === 'ACTIVE'
+        ? 'ACTIVE'
+        : 'DISABLED';
     return {
       ...employee,
-      status:
-        employee.userStatus === 'ACTIVE' && employee.membershipStatus === 'ACTIVE'
-          ? 'ACTIVE'
-          : 'DISABLED',
+      status,
+      isOnline: status === 'ACTIVE' && (isConnected || isRecent),
+      lastSeenAt: lastSeen,
     };
   }
 
@@ -236,11 +263,15 @@ export class StaffService {
         entityType: 'USER',
         entityId: userId,
         before: null,
-        after: { sessionsTerminated: result.meta.changes ?? 0 },
+        after: { sessionsTerminated: result.results.length },
         now: Date.now(),
       });
     }
-    return { userId, sessionsTerminated: result.meta.changes ?? 0 };
+    return {
+      userId,
+      sessionsTerminated: result.results.length,
+      sessionIds: result.results.map((session) => session.id),
+    };
   }
 
   async bulkAction(

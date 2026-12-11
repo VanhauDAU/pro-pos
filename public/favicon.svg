@@ -1,5 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Pro POS">
-  <rect width="64" height="64" rx="12" fill="#111827"/>
-  <circle cx="32" cy="32" r="17" fill="#ffffff"/>
-  <circle cx="32" cy="32" r="7" fill="#111827"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="16" fill="#0975f7"/>
+  <path d="M20 15h15c10 0 17 6 17 15s-7 15-17 15h-5v6H20V15Zm10 9v12h5c4 0 7-2 7-6s-3-6-7-6h-5Z" fill="#fff"/>
 </svg>

@@ -48,7 +48,13 @@ export const rolePermissionCatalog = [
         title: 'Báo cáo',
         description: 'Hệ thống báo cáo doanh thu, mặt hàng, khuyến mại và nhân viên.',
         permissions: [
-          ['report.revenue', 'Báo cáo doanh thu'],
+          ['report.revenue', 'Xem doanh thu tổng quan'],
+          ['report.revenue.payment', 'Xem doanh thu theo phương thức thanh toán'],
+          ['report.revenue.service', 'Xem doanh thu theo hình thức phục vụ'],
+          ['report.revenue.cancelled', 'Xem báo cáo hủy đơn'],
+          ['report.revenue.staff', 'Xem doanh thu theo nhân viên'],
+          ['report.revenue.export', 'Xuất báo cáo doanh thu'],
+          ['report.revenue.print', 'In báo cáo doanh thu'],
           ['report.inventory', 'Báo cáo kho hàng'],
           ['report.promotion', 'Báo cáo khuyến mại'],
           ['report.product', 'Báo cáo mặt hàng'],
@@ -130,6 +136,56 @@ export const rolePermissionKeys = rolePermissionCatalog.flatMap((group) =>
   group.sections.flatMap((section) => section.permissions.map(([key]) => key)),
 );
 
+export const orderWorkspacePermissionKeys = ['order.create', 'order.manage'] as const;
+export const catalogProductPermissionKeys = [
+  'catalog.products.view',
+  'catalog.products.edit',
+  'catalog.products.import_export',
+  'catalog.products.create',
+  'catalog.products.delete',
+] as const;
+export const catalogCategoryPermissionKeys = [
+  'catalog.categories.view',
+  'catalog.categories.edit',
+  'catalog.categories.create',
+  'catalog.categories.delete',
+] as const;
+export const catalogModulePermissionKeys = [
+  ...catalogProductPermissionKeys,
+  ...catalogCategoryPermissionKeys,
+] as const;
+export const staffManagementPermissionKeys = [
+  'staff.employees.view',
+  'staff.employees.edit',
+  'staff.employees.create',
+  'staff.employees.delete',
+] as const;
+export const customerManagementPermissionKeys = [
+  'customer.list.view',
+  'customer.list.edit_debt',
+  'customer.list.import_export',
+  'customer.list.create',
+  'customer.list.delete',
+  'customer.groups.view',
+  'customer.groups.edit',
+  'customer.groups.create',
+  'customer.groups.delete',
+] as const;
+export const promotionManagementPermissionKeys = [
+  'promotion.edit',
+  'promotion.create',
+  'promotion.delete',
+] as const;
+
+export function hasAnyPermission(
+  grantedPermissions: readonly string[] | null | undefined,
+  requiredPermissions: readonly string[],
+) {
+  if (!grantedPermissions || requiredPermissions.length === 0) return false;
+  const granted = new Set(grantedPermissions);
+  return requiredPermissions.some((permission) => granted.has(permission));
+}
+
 export const createEmployeeSchema = z.object({
   displayName: z.string().trim().min(1).max(128),
   username: z.string().trim().min(3).max(128),
@@ -162,3 +218,16 @@ export const createRoleSchema = z.object({
 export const updateRoleSchema = createRoleSchema;
 
 export type RolePermissionCatalog = typeof rolePermissionCatalog;
+
+export interface EmployeeDto {
+  id: string;
+  username: string;
+  email: string | null;
+  displayName: string;
+  status: 'ACTIVE' | 'DISABLED';
+  roleId: string;
+  roleName: string;
+  permissionKeys?: string[];
+  isOnline?: boolean;
+  lastSeenAt?: number | null;
+}

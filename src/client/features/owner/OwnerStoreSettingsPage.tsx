@@ -1,16 +1,30 @@
-import { ArrowLeftOutlined, EnvironmentOutlined, SaveOutlined } from '@ant-design/icons';
+import {
+  ArrowLeftOutlined,
+  BankOutlined,
+  DeleteOutlined,
+  EditOutlined,
+  EnvironmentOutlined,
+  LockOutlined,
+  PlusOutlined,
+  SaveOutlined,
+} from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Col,
   Divider,
+  Empty,
   Form,
   Input,
+  InputNumber,
+  Modal,
   Row,
   Select,
   Spin,
+  Tag,
   Typography,
   message,
 } from 'antd';
@@ -18,9 +32,10 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 
 import type { AuthContextResponse } from '@contracts/auth';
+import type { BankAccountDto } from '@contracts/store';
 import { VIETNAM_PHONE_REGEX } from '@contracts/store';
 
-import { ApiError, apiRequest } from '@client/lib/api';
+import { ApiError, apiRequest, jsonRequest } from '@client/lib/api';
 
 const LOCATION_API = 'https://provinces.open-api.vn/api/v2';
 
@@ -48,10 +63,12 @@ interface StoreSettings {
   address: string | null;
   currency: string;
   businessDayCutoffMinutes: number;
+  employeeRememberSessionHours: number;
   bankName: string | null;
   bankAccountNumber: string | null;
   bankAccountName: string | null;
   bankQrMediaId: string | null;
+  bankAccounts: BankAccountDto[];
   provinceCode: number | null;
   provinceName: string | null;
   wardCode: number | null;
@@ -65,6 +82,23 @@ interface StoreFormValues {
   address: string;
   provinceCode: number;
   wardCode: number;
+  employeeRememberSessionHours: number;
+}
+
+interface BankAccountFormValues {
+  bankBin: string;
+  accountNumber: string;
+  accountName: string;
+  isDefault: boolean;
+}
+
+interface VietQRBank {
+  id: number;
+  name: string;
+  code: string;
+  bin: string;
+  shortName: string;
+  logo: string;
 }
 
 function normalizePhone(value: string | null | undefined) {
@@ -86,6 +120,10 @@ export function OwnerStoreSettingsPage() {
   const [provinceCode, setProvinceCode] = useState<number | undefined>();
   const [saving, setSaving] = useState(false);
   const [messageApi, contextHolder] = message.useMessage();
+  const [bankAccountModalOpen, setBankAccountModalOpen] = useState(false);
+  const [editingBankAccount, setEditingBankAccount] = useState<BankAccountDto | null>(null);
+  const [bankAccountSaving, setBankAccountSaving] = useState(false);
+  const [bankAccountForm] = Form.useForm<BankAccountFormValues>();
 
   const settings = useQuery({
     queryKey: ['owner-settings'],
@@ -106,6 +144,39 @@ export function OwnerStoreSettingsPage() {
     enabled: provinceCode !== undefined,
     staleTime: 10 * 60 * 1000,
   });
+  const banks = useQuery({
+    queryKey: ['vietqr-banks'],
+    queryFn: async () => {
+      const res = await fetch('https://api.vietqr.io/v2/banks');
+      if (!res.ok) throw new Error('Failed to fetch banks');
+      const json = await res.json();
+      return json.data as VietQRBank[];
+    },
+    staleTime: 24 * 60 * 60 * 1000,
+  });
+
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [passwordForm] = Form.useForm();
+  const [passwordSaving, setPasswordSaving] = useState(false);
+
+  const handleChangePassword = async (values: {
+    currentPassword?: string;
+    newPassword: string;
+  }) => {
+    setPasswordSaving(true);
+    try {
+      await jsonRequest('/api/v1/auth/change-password', values, {
+        headers: { 'X-CSRF-Token': authContext.data?.csrfToken ?? '' },
+      });
+      messageApi.success('Đổi mật khẩu thành công.');
+      passwordForm.resetFields();
+      setPasswordModalOpen(false);
+    } catch (err) {
+      messageApi.error(err instanceof ApiError ? err.message : 'Không thể đổi mật khẩu.');
+    } finally {
+      setPasswordSaving(false);
+    }
+  };
 
   useEffect(() => {
     if (!settings.data) return;
@@ -118,12 +189,112 @@ export function OwnerStoreSettingsPage() {
       address: data.address ?? '',
       ...(data.provinceCode === null ? {} : { provinceCode: data.provinceCode }),
       ...(data.wardCode === null ? {} : { wardCode: data.wardCode }),
+      employeeRememberSessionHours: data.employeeRememberSessionHours,
     });
   }, [form, settings.data]);
+
+  const applyBankAccounts = (bankAccounts: BankAccountDto[]) => {
+    const defaultAccount = bankAccounts.find((account) => account.isDefault) ?? null;
+    queryClient.setQueryData<StoreSettings>(['owner-settings'], (current) =>
+      current
+        ? {
+            ...current,
+            bankAccounts,
+            bankName: defaultAccount?.bankBin ?? null,
+            bankAccountNumber: defaultAccount?.accountNumber ?? null,
+            bankAccountName: defaultAccount?.accountName ?? null,
+            bankQrMediaId: null,
+          }
+        : current,
+    );
+  };
+
+  const openCreateBankAccount = () => {
+    setEditingBankAccount(null);
+    bankAccountForm.resetFields();
+    bankAccountForm.setFieldsValue({
+      isDefault: (settings.data?.bankAccounts.length ?? 0) === 0,
+    });
+    setBankAccountModalOpen(true);
+  };
+
+  const openEditBankAccount = (account: BankAccountDto) => {
+    setEditingBankAccount(account);
+    bankAccountForm.setFieldsValue({
+      bankBin: account.bankBin,
+      accountNumber: account.accountNumber,
+      accountName: account.accountName,
+      isDefault: account.isDefault,
+    });
+    setBankAccountModalOpen(true);
+  };
+
+  const saveBankAccount = async (values: BankAccountFormValues) => {
+    const bank = banks.data?.find((candidate) => candidate.bin === values.bankBin);
+    if (!bank) {
+      messageApi.warning('Vui lòng chọn ngân hàng hợp lệ.');
+      return;
+    }
+    setBankAccountSaving(true);
+    try {
+      const result = await jsonRequest<{ bankAccounts: BankAccountDto[] }>(
+        editingBankAccount
+          ? `/api/v1/owner/store/bank-accounts/${editingBankAccount.id}`
+          : '/api/v1/owner/store/bank-accounts',
+        {
+          bankBin: bank.bin,
+          bankCode: bank.code || bank.shortName,
+          bankName: bank.name,
+          accountNumber: values.accountNumber,
+          accountName: values.accountName.toUpperCase(),
+          isDefault: values.isDefault,
+        },
+        {
+          method: editingBankAccount ? 'PATCH' : 'POST',
+          headers: { 'X-CSRF-Token': authContext.data?.csrfToken ?? '' },
+        },
+      );
+      applyBankAccounts(result.bankAccounts);
+      setBankAccountModalOpen(false);
+      bankAccountForm.resetFields();
+      messageApi.success(editingBankAccount ? 'Đã cập nhật tài khoản.' : 'Đã thêm tài khoản.');
+    } catch (error) {
+      messageApi.error(error instanceof ApiError ? error.message : 'Không thể lưu tài khoản.');
+    } finally {
+      setBankAccountSaving(false);
+    }
+  };
+
+  const deleteBankAccount = (account: BankAccountDto) => {
+    Modal.confirm({
+      title: 'Xóa tài khoản ngân hàng?',
+      content: `${account.bankName || account.bankCode} · ${account.accountNumber}${account.accountName ? ` (${account.accountName})` : ''}`,
+      okText: 'Xóa',
+      okButtonProps: { danger: true },
+      cancelText: 'Hủy',
+      onOk: async () => {
+        try {
+          const result = await apiRequest<{ bankAccounts: BankAccountDto[] }>(
+            `/api/v1/owner/store/bank-accounts/${account.id}`,
+            {
+              method: 'DELETE',
+              headers: { 'X-CSRF-Token': authContext.data?.csrfToken ?? '' },
+            },
+          );
+          applyBankAccounts(result.bankAccounts);
+          messageApi.success('Đã xóa tài khoản ngân hàng.');
+        } catch (error) {
+          messageApi.error(error instanceof ApiError ? error.message : 'Không thể xóa tài khoản.');
+        }
+      },
+    });
+  };
 
   const save = async (values: StoreFormValues) => {
     const province = provinces.data?.find((item) => item.code === values.provinceCode);
     const ward = wards.data?.find((item) => item.code === values.wardCode);
+    const defaultBankAccount = settings.data?.bankAccounts.find((account) => account.isDefault);
+
     setSaving(true);
     try {
       await apiRequest('/api/v1/owner/store/settings', {
@@ -137,10 +308,11 @@ export function OwnerStoreSettingsPage() {
           phone: values.phone || null,
           address: values.address,
           businessDayCutoffMinutes: settings.data?.businessDayCutoffMinutes ?? 0,
-          bankName: settings.data?.bankName ?? null,
-          bankAccountNumber: settings.data?.bankAccountNumber ?? null,
-          bankAccountName: settings.data?.bankAccountName ?? null,
-          bankQrMediaId: settings.data?.bankQrMediaId ?? null,
+          employeeRememberSessionHours: values.employeeRememberSessionHours,
+          bankName: defaultBankAccount?.bankBin ?? null,
+          bankAccountNumber: defaultBankAccount?.accountNumber ?? null,
+          bankAccountName: defaultBankAccount?.accountName ?? null,
+          bankQrMediaId: null,
           provinceCode: province?.code ?? null,
           provinceName: province?.name ?? null,
           wardCode: ward?.code ?? null,
@@ -183,22 +355,22 @@ export function OwnerStoreSettingsPage() {
         </Typography.Text>
       </div>
       <Divider />
-      <div className="owner-store-settings-layout">
-        <aside className="owner-store-settings-intro">
-          <Typography.Title level={4}>Thông tin chung</Typography.Title>
-          <Typography.Paragraph type="secondary">
-            Thông tin về cửa hàng, địa chỉ và lĩnh vực kinh doanh của bạn.
-          </Typography.Paragraph>
-          <Typography.Text type="secondary" italic>
-            Mã cửa hàng: {settings.data.id.slice(0, 8).toUpperCase()}
-          </Typography.Text>
-          <div className="owner-store-settings-tip">
-            <EnvironmentOutlined />
-            <span>Tỉnh/thành phố và phường/xã được tải theo dữ liệu hành chính mới nhất.</span>
-          </div>
-        </aside>
-        <Card className="owner-store-settings-card">
-          <Form form={form} layout="vertical" onFinish={save} requiredMark={false}>
+      <Form form={form} layout="vertical" onFinish={save} requiredMark={false}>
+        <div className="owner-store-settings-layout">
+          <aside className="owner-store-settings-intro">
+            <Typography.Title level={4}>Thông tin chung</Typography.Title>
+            <Typography.Paragraph type="secondary">
+              Thông tin về cửa hàng, địa chỉ và lĩnh vực kinh doanh của bạn.
+            </Typography.Paragraph>
+            <Typography.Text type="secondary" italic>
+              Mã cửa hàng: {settings.data.id.slice(0, 8).toUpperCase()}
+            </Typography.Text>
+            <div className="owner-store-settings-tip">
+              <EnvironmentOutlined />
+              <span>Tỉnh/thành phố và phường/xã được tải theo dữ liệu hành chính mới nhất.</span>
+            </div>
+          </aside>
+          <Card className="owner-store-settings-card">
             <Form.Item
               label={
                 <span>
@@ -234,43 +406,42 @@ export function OwnerStoreSettingsPage() {
                   />
                 </Form.Item>
               </Col>
-              <Col xs={24} md={12}>
-                <Form.Item
-                  label={
-                    <span>
-                      Đơn vị tiền tệ <b className="owner-required">(*)</b>
-                    </span>
-                  }
-                  name="currency"
-                >
-                  <Select options={[{ value: 'VND', label: 'Việt Nam đồng (VND)' }]} disabled />
-                </Form.Item>
-              </Col>
             </Row>
             <Form.Item
-              label={
-                <span>
-                  Địa chỉ <b className="owner-required">(*)</b>
-                </span>
-              }
-              name="address"
-              rules={[{ required: true, message: 'Vui lòng nhập địa chỉ.' }]}
+              label="Đơn vị tiền tệ"
+              name="currency"
+              rules={[{ required: true, message: 'Vui lòng chọn đơn vị tiền tệ.' }]}
             >
-              <Input.TextArea
-                autoSize={{ minRows: 2, maxRows: 4 }}
-                maxLength={500}
-                showCount
-                placeholder="Số nhà, đường, thôn/tổ..."
+              <Select
+                options={[
+                  { value: 'VND', label: 'VND (Việt Nam Đồng)' },
+                  { value: 'USD', label: 'USD (Đô la Mỹ)' },
+                ]}
+              />
+            </Form.Item>
+          </Card>
+
+          <aside className="owner-store-settings-intro">
+            <Typography.Title level={4}>Địa chỉ</Typography.Title>
+            <Typography.Paragraph type="secondary">
+              Địa chỉ kinh doanh được in trên hóa đơn thanh toán cho khách hàng.
+            </Typography.Paragraph>
+          </aside>
+          <Card className="owner-store-settings-card">
+            <Form.Item
+              label="Số nhà, tên đường"
+              name="address"
+              rules={[{ required: true, message: 'Vui lòng nhập địa chỉ chi tiết.' }]}
+            >
+              <Input
+                prefix={<EnvironmentOutlined style={{ color: '#94a3b8' }} />}
+                placeholder="Ví dụ: 123 Đường Nguyễn Văn Cừ"
               />
             </Form.Item>
             <Row gutter={16}>
               <Col xs={24} md={12}>
                 <Form.Item
-                  label={
-                    <span>
-                      Tỉnh / Thành phố <b className="owner-required">(*)</b>
-                    </span>
-                  }
+                  label="Tỉnh / Thành phố"
                   name="provinceCode"
                   rules={[{ required: true, message: 'Vui lòng chọn tỉnh/thành phố.' }]}
                 >
@@ -280,28 +451,21 @@ export function OwnerStoreSettingsPage() {
                     loading={provinces.isLoading}
                     placeholder="Chọn tỉnh/thành phố"
                     options={
-                      provinces.data?.map((item) => ({
-                        value: item.code,
-                        label: item.name,
-                      })) ?? []
+                      provinces.data?.map((item) => ({ value: item.code, label: item.name })) ?? []
                     }
                     onChange={(value: number) => {
                       setProvinceCode(value);
-                      form.resetFields(['wardCode']);
+                      form.setFieldValue('wardCode', undefined);
                     }}
                     notFoundContent={
-                      provinces.isError ? 'Không tải được dữ liệu tỉnh/thành phố' : undefined
+                      provinces.isError ? 'Không tải được dữ liệu tỉnh/thành' : undefined
                     }
                   />
                 </Form.Item>
               </Col>
               <Col xs={24} md={12}>
                 <Form.Item
-                  label={
-                    <span>
-                      Phường / Xã <b className="owner-required">(*)</b>
-                    </span>
-                  }
+                  label="Phường / Xã"
                   name="wardCode"
                   rules={[{ required: true, message: 'Vui lòng chọn phường/xã.' }]}
                 >
@@ -321,15 +485,234 @@ export function OwnerStoreSettingsPage() {
                 </Form.Item>
               </Col>
             </Row>
-            <div className="owner-form-actions">
-              <Button onClick={() => navigate('/owner/settings')}>Hủy</Button>
-              <Button type="primary" htmlType="submit" loading={saving} icon={<SaveOutlined />}>
-                Lưu
+
+            <div
+              style={{
+                marginTop: 8,
+                padding: '10px 14px',
+                background: '#f0f9ff',
+                borderRadius: 8,
+                border: '1px solid #bae6fd',
+                fontSize: 13,
+                color: '#0369a1',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 8,
+              }}
+            >
+              <span>
+                📍 <strong>Tọa độ bản đồ (dùng cho Thời tiết & Xác minh QR):</strong> Cần ghim vị
+                trí trên bản đồ để cập nhật thời tiết.
+              </span>
+              <Button
+                size="small"
+                type="link"
+                onClick={() => navigate('/owner/qr-order/settings')}
+                style={{ padding: 0, fontWeight: 600, color: '#0284c7' }}
+              >
+                Chọn vị trí trên bản đồ →
               </Button>
             </div>
-          </Form>
-        </Card>
-      </div>
+          </Card>
+
+          <aside className="owner-store-settings-intro">
+            <Typography.Title level={4}>Thanh toán VietQR</Typography.Title>
+            <Typography.Paragraph type="secondary">
+              Quản lý các tài khoản nhận chuyển khoản và tài khoản được chọn mặc định tại quầy.
+            </Typography.Paragraph>
+          </aside>
+          <Card className="owner-store-settings-card">
+            <div className="owner-bank-accounts-heading">
+              <div>
+                <Typography.Text strong>Tài khoản ngân hàng</Typography.Text>
+                <br />
+                <Typography.Text type="secondary">
+                  QR được tạo tự động theo tài khoản và số tiền thanh toán.
+                </Typography.Text>
+              </div>
+              <Button type="primary" icon={<PlusOutlined />} onClick={openCreateBankAccount}>
+                Thêm tài khoản
+              </Button>
+            </div>
+            {settings.data.bankAccounts.length === 0 ? (
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description="Chưa có tài khoản nhận chuyển khoản"
+              />
+            ) : (
+              <div className="owner-bank-accounts-list">
+                {settings.data.bankAccounts.map((account) => (
+                  <div className="owner-bank-account-row" key={account.id}>
+                    <div className="owner-bank-account-row__icon">
+                      <BankOutlined />
+                    </div>
+                    <div className="owner-bank-account-row__content">
+                      <div>
+                        <strong>{account.bankName || account.bankCode}</strong>
+                        {account.isDefault ? <Tag color="blue">Mặc định</Tag> : null}
+                      </div>
+                      <span>{account.accountNumber}</span>
+                      <small>{account.accountName}</small>
+                    </div>
+                    <div className="owner-bank-account-row__actions">
+                      <Button
+                        type="text"
+                        icon={<EditOutlined />}
+                        aria-label="Sửa tài khoản"
+                        onClick={() => openEditBankAccount(account)}
+                      />
+                      <Button
+                        type="text"
+                        danger
+                        icon={<DeleteOutlined />}
+                        aria-label="Xóa tài khoản"
+                        onClick={() => deleteBankAccount(account)}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          <aside className="owner-store-settings-intro">
+            <Typography.Title level={4}>Bảo mật tài khoản</Typography.Title>
+            <Typography.Paragraph type="secondary">
+              Quản lý mật khẩu đăng nhập của Chủ cửa hàng.
+            </Typography.Paragraph>
+          </aside>
+          <Card className="owner-store-settings-card">
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 12,
+              }}
+            >
+              <div>
+                <Typography.Text strong>Mật khẩu Chủ cửa hàng</Typography.Text>
+                <br />
+                <Typography.Text type="secondary">
+                  Dùng để đăng nhập vào trang quản trị và kích hoạt máy POS tại quầy.
+                </Typography.Text>
+              </div>
+              <Button icon={<LockOutlined />} onClick={() => setPasswordModalOpen(true)}>
+                Đổi mật khẩu
+              </Button>
+            </div>
+            <Divider />
+            <Form.Item
+              label="Ghi nhớ đăng nhập nhân viên (giờ)"
+              name="employeeRememberSessionHours"
+              extra="Thời hạn nhân viên không cần nhập lại mã PIN trên máy POS này. Áp dụng từ lần đăng nhập nhân viên tiếp theo."
+              rules={[{ required: true, message: 'Vui lòng nhập số giờ.' }]}
+            >
+              <InputNumber min={1} max={720} precision={0} style={{ width: 180 }} />
+            </Form.Item>
+          </Card>
+        </div>
+
+        <div className="owner-form-actions">
+          <Button onClick={() => navigate('/owner/settings')}>Hủy</Button>
+          <Button type="primary" htmlType="submit" loading={saving} icon={<SaveOutlined />}>
+            Lưu
+          </Button>
+        </div>
+      </Form>
+
+      <Modal
+        title={editingBankAccount ? 'Sửa tài khoản ngân hàng' : 'Thêm tài khoản ngân hàng'}
+        open={bankAccountModalOpen}
+        okText={editingBankAccount ? 'Lưu thay đổi' : 'Thêm tài khoản'}
+        cancelText="Hủy"
+        confirmLoading={bankAccountSaving}
+        onOk={() => bankAccountForm.submit()}
+        onCancel={() => !bankAccountSaving && setBankAccountModalOpen(false)}
+        destroyOnHidden
+      >
+        <Form
+          form={bankAccountForm}
+          layout="vertical"
+          requiredMark={false}
+          onFinish={(values) => void saveBankAccount(values)}
+        >
+          <Form.Item
+            label="Ngân hàng"
+            name="bankBin"
+            rules={[{ required: true, message: 'Vui lòng chọn ngân hàng.' }]}
+          >
+            <Select
+              showSearch
+              optionFilterProp="label"
+              loading={banks.isLoading}
+              placeholder="Chọn ngân hàng"
+              options={
+                banks.data?.map((bank) => ({
+                  value: bank.bin,
+                  label: `${bank.shortName} - ${bank.name}`,
+                })) ?? []
+              }
+            />
+          </Form.Item>
+          <Form.Item
+            label="Số tài khoản"
+            name="accountNumber"
+            rules={[{ required: true, message: 'Vui lòng nhập số tài khoản.' }]}
+          >
+            <Input maxLength={64} placeholder="Nhập số tài khoản" />
+          </Form.Item>
+          <Form.Item
+            label="Tên chủ tài khoản"
+            name="accountName"
+            normalize={(value) => (value || '').toUpperCase()}
+            rules={[{ required: true, message: 'Vui lòng nhập tên chủ tài khoản.' }]}
+          >
+            <Input maxLength={160} placeholder="Ví dụ: NGUYEN VAN A" />
+          </Form.Item>
+          <Form.Item name="isDefault" valuePropName="checked">
+            <Checkbox disabled={Boolean(editingBankAccount?.isDefault)}>
+              Tài khoản mặc định
+            </Checkbox>
+          </Form.Item>
+          {editingBankAccount?.isDefault ? (
+            <Typography.Text type="secondary">
+              Hãy đặt tài khoản khác làm mặc định trước nếu muốn thay đổi trạng thái này.
+            </Typography.Text>
+          ) : null}
+        </Form>
+      </Modal>
+
+      <Modal
+        title="Đổi mật khẩu Chủ cửa hàng"
+        open={passwordModalOpen}
+        okText="Đổi mật khẩu"
+        cancelText="Hủy"
+        confirmLoading={passwordSaving}
+        onOk={() => passwordForm.submit()}
+        onCancel={() => !passwordSaving && setPasswordModalOpen(false)}
+        destroyOnClose
+      >
+        <Form form={passwordForm} layout="vertical" onFinish={handleChangePassword}>
+          <Form.Item
+            label="Mật khẩu hiện tại"
+            name="currentPassword"
+            rules={[{ required: true, message: 'Vui lòng nhập mật khẩu hiện tại.' }]}
+          >
+            <Input.Password placeholder="Nhập mật khẩu hiện tại" />
+          </Form.Item>
+          <Form.Item
+            label="Mật khẩu mới"
+            name="newPassword"
+            rules={[{ required: true, min: 6, message: 'Mật khẩu mới tối thiểu 6 ký tự.' }]}
+          >
+            <Input.Password placeholder="Nhập mật khẩu mới (tối thiểu 6 ký tự)" />
+          </Form.Item>
+        </Form>
+      </Modal>
     </div>
   );
 }

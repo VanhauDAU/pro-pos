@@ -2,16 +2,19 @@ import {
   AppstoreOutlined,
   BarChartOutlined,
   BellOutlined,
-  CheckCircleFilled,
   ClockCircleOutlined,
   CreditCardOutlined,
   DashboardOutlined,
   FileTextOutlined,
+  GiftOutlined,
   LogoutOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
+  MessageOutlined,
+  PhoneOutlined,
   PrinterOutlined,
   QuestionCircleOutlined,
+  QrcodeOutlined,
   SettingOutlined,
   ShopOutlined,
   ShoppingOutlined,
@@ -31,24 +34,24 @@ import {
   Grid,
   Layout,
   Menu,
-  Select,
-  Skeleton,
   Spin,
-  Tag,
   Typography,
   message,
 } from 'antd';
 import type { MenuProps } from 'antd';
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router';
+
+import { RealtimeProvider } from '@client/realtime/RealtimeProvider';
 
 import type { AuthContextResponse } from '@contracts/auth';
 
 import logo from '@client/assets/logo-white.svg';
-import { ApiError, apiRequest } from '@client/lib/api';
+import { apiRequest } from '@client/lib/api';
 
 import { OwnerStoreSettingsPage } from './OwnerStoreSettingsPage';
+import { OwnerAccountSettingsPage } from './OwnerAccountSettingsPage';
 import { OwnerAreaCreatePage, OwnerAreaSettingsPage } from './OwnerAreaSettingsPage';
 import { OwnerEmployeeFormPage, OwnerStaffListPage } from './OwnerStaffPages';
 import { OwnerRoleFormPage, OwnerRolesPage } from './OwnerRolePages';
@@ -59,6 +62,32 @@ import {
   OwnerProductFormPage,
   OwnerProductListPage,
 } from './OwnerCatalogPages';
+import { OwnerInvoicesPage } from './OwnerInvoicesPage';
+import { OwnerProductReportPage } from './OwnerProductReportPage';
+import { OwnerRevenueReportPage } from './OwnerRevenueReportPage';
+import { OwnerDashboardPage } from './OwnerDashboardPage';
+import {
+  OwnerCustomerDetailPage,
+  OwnerCustomerFormPage,
+  OwnerCustomerGroupFormPage,
+  OwnerCustomerGroupListPage,
+  OwnerCustomerListPage,
+} from './OwnerCustomerPages';
+import { OwnerPromotionFormPage, OwnerPromotionListPage } from './OwnerPromotionPages';
+import { OwnerQrOrderSettingsPage } from './OwnerQrOrderSettingsPage';
+import { OwnerNotificationSettingsPage } from './OwnerNotificationSettingsPage';
+import { PushNotificationControl } from '@client/features/pwa/PushNotificationControl';
+import { OwnerWeatherChip } from '@client/features/weather/OwnerWeatherChip';
+
+const OwnerPrintSettingsPage = lazy(async () => {
+  const module = await import('./OwnerPrintSettingsPage');
+  return { default: module.OwnerPrintSettingsPage };
+});
+
+const OwnerPrintTemplateEditPage = lazy(async () => {
+  const module = await import('./OwnerPrintTemplateEditPage');
+  return { default: module.OwnerPrintTemplateEditPage };
+});
 
 const BRAND = '#0975F7';
 
@@ -73,7 +102,7 @@ interface StoreSettings {
   businessDayCutoffMinutes: number;
 }
 
-type OwnerSection = 'reports' | 'catalog' | 'invoices' | 'staff';
+type OwnerSection = 'reports' | 'catalog' | 'invoices' | 'staff' | 'customers';
 
 interface OwnerMenuItem {
   key: string;
@@ -123,6 +152,18 @@ const menuItems: OwnerMenuItem[] = [
       { key: '/owner/staff/roles', label: 'Vai trò & quyền', icon: <UserOutlined /> },
     ],
   },
+  {
+    key: 'customers',
+    label: 'Khách hàng',
+    icon: <TeamOutlined />,
+    section: 'customers',
+    children: [
+      { key: '/owner/customers', label: 'Danh sách khách hàng', icon: <UserOutlined /> },
+      { key: '/owner/customer-groups', label: 'Nhóm khách hàng', icon: <TeamOutlined /> },
+    ],
+  },
+  { key: '/owner/promotions', label: 'Khuyến mại', icon: <GiftOutlined /> },
+  { key: '/owner/qr-order/settings', label: 'QR Order', icon: <QrcodeOutlined /> },
 ];
 
 const settingsItems: OwnerMenuItem[] = [
@@ -153,10 +194,6 @@ function toAntMenuItems(items: OwnerMenuItem[]): NonNullable<MenuProps['items']>
     label: item.label,
     children: item.children ? toAntMenuItems(item.children) : undefined,
   }));
-}
-
-function formatMoney(value: number) {
-  return new Intl.NumberFormat('vi-VN').format(value);
 }
 
 function OwnerSidebar({
@@ -213,6 +250,8 @@ function OwnerSidebar({
           onOpenChange={handleMainMenuOpenChange}
           onClick={handleClick}
         />
+      </div>
+      <div className="owner-sidebar__pinned-bottom">
         <Menu
           className="owner-sidebar__menu owner-sidebar__menu--settings"
           mode="inline"
@@ -224,156 +263,6 @@ function OwnerSidebar({
         />
       </div>
     </aside>
-  );
-}
-
-function OverviewDashboard({ settings }: { settings: StoreSettings | undefined }) {
-  const bars = [20, 35, 26, 48, 32, 68, 44];
-  const metrics = [
-    { label: 'Tiền hàng', value: 2_805_000, icon: <ShoppingOutlined />, color: '#0975F7' },
-    { label: 'Hoàn hủy', value: 0, icon: <FileTextOutlined />, color: '#8b95a5' },
-    { label: 'Giảm giá', value: 0, icon: <TagsOutlined />, color: '#8b5cf6' },
-    {
-      label: 'Doanh thu gồm thuế',
-      value: 2_805_000,
-      icon: <CreditCardOutlined />,
-      color: '#f04f76',
-    },
-  ];
-
-  return (
-    <div className="owner-overview">
-      <div className="owner-page-heading">
-        <div>
-          <Typography.Title level={2}>Tổng quan kinh doanh</Typography.Title>
-          <Typography.Text type="secondary">
-            Theo dõi nhanh hoạt động cửa hàng và các việc cần hoàn tất.
-          </Typography.Text>
-        </div>
-        <Tag color="blue">BẢN KHUNG UI</Tag>
-      </div>
-
-      <div className="owner-filter-row">
-        <Select
-          aria-label="Khoảng thời gian báo cáo"
-          defaultValue="week"
-          options={[
-            { value: 'today', label: 'Hôm nay' },
-            { value: 'yesterday', label: 'Hôm qua' },
-            { value: 'week', label: 'Tuần này' },
-            { value: 'month', label: 'Tháng này' },
-            { value: 'year', label: 'Năm nay' },
-          ]}
-        />
-        <Select
-          aria-label="So sánh báo cáo"
-          defaultValue="none"
-          options={[{ value: 'none', label: 'Không so sánh' }]}
-        />
-        <Typography.Text className="owner-filter-note">
-          Múi giờ cửa hàng: {settings?.timezone ?? 'Asia/Ho_Chi_Minh'}
-        </Typography.Text>
-      </div>
-
-      <div className="owner-metric-grid">
-        {metrics.map((metric) => (
-          <Card className="owner-metric-card" key={metric.label}>
-            <div className="owner-metric-card__label" style={{ color: metric.color }}>
-              <span className="owner-metric-card__icon">{metric.icon}</span>
-              {metric.label}
-            </div>
-            <Typography.Title level={3}>{formatMoney(metric.value)} đ</Typography.Title>
-          </Card>
-        ))}
-      </div>
-
-      <div className="owner-stat-grid">
-        <Card className="owner-stat-card owner-stat-card--orange">
-          <Typography.Text>Số khách hàng</Typography.Text>
-          <Typography.Title level={3}>4</Typography.Title>
-        </Card>
-        <Card className="owner-stat-card owner-stat-card--teal">
-          <Typography.Text>Số hóa đơn</Typography.Text>
-          <Typography.Title level={3}>6</Typography.Title>
-        </Card>
-        <Card className="owner-stat-card owner-stat-card--purple">
-          <Typography.Text>TB mặt hàng / hóa đơn</Typography.Text>
-          <Typography.Title level={3}>2.5</Typography.Title>
-        </Card>
-        <Card className="owner-stat-card owner-stat-card--pink">
-          <Typography.Text>TB doanh thu / hóa đơn</Typography.Text>
-          <Typography.Title level={3}>467,500 đ</Typography.Title>
-        </Card>
-      </div>
-
-      <Card className="owner-chart-card" title="Doanh thu tổng hợp">
-        <div className="owner-chart-card__legend">
-          <span className="owner-chart-card__dot" /> Tổng doanh thu gồm thuế: 2,805,000 đ
-        </div>
-        <div className="owner-bar-chart" role="img" aria-label="Biểu đồ doanh thu 7 ngày">
-          <div className="owner-bar-chart__axis">
-            <span>3,000,000 đ</span>
-            <span>2,000,000 đ</span>
-            <span>1,000,000 đ</span>
-            <span>0 đ</span>
-          </div>
-          <div className="owner-bar-chart__plot">
-            <div className="owner-bar-chart__grid owner-bar-chart__grid--top" />
-            <div className="owner-bar-chart__grid owner-bar-chart__grid--middle" />
-            <div className="owner-bar-chart__grid owner-bar-chart__grid--bottom" />
-            <div className="owner-bar-chart__bars">
-              {bars.map((height, index) => (
-                <div className="owner-bar-chart__column" key={index}>
-                  <div className="owner-bar-chart__bar" style={{ height: `${height}%` }} />
-                  <span>{17 + index}/08</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      </Card>
-
-      <div className="owner-bottom-grid">
-        <Card title="Cấu hình sẵn sàng">
-          <div className="owner-checklist">
-            <div>
-              <CheckCircleFilled /> <span>Thông tin cửa hàng</span>
-              <Tag color="success">Đã có</Tag>
-            </div>
-            <div>
-              <CheckCircleFilled /> <span>Nhân viên & phân quyền</span>
-              <Tag color="processing">Đang chuẩn bị</Tag>
-            </div>
-            <div>
-              <CheckCircleFilled /> <span>Mặt hàng & bảng giá</span>
-              <Tag color="processing">Đang chuẩn bị</Tag>
-            </div>
-            <div>
-              <ClockCircleOutlined /> <span>Khu vực & bàn</span>
-              <Tag>Tiếp theo</Tag>
-            </div>
-          </div>
-        </Card>
-        <Card title="Cửa hàng hiện tại">
-          {settings ? (
-            <div className="owner-store-summary">
-              <Avatar size={44} style={{ background: BRAND }} icon={<ShopOutlined />} />
-              <div>
-                <Typography.Text strong>{settings.name}</Typography.Text>
-                <Typography.Text type="secondary">
-                  {settings.address || 'Chưa cập nhật địa chỉ'}
-                </Typography.Text>
-              </div>
-              <Tag color={settings.status === 'ACTIVE' ? 'success' : 'error'}>
-                {settings.status === 'ACTIVE' ? 'Đang hoạt động' : 'Đang khóa'}
-              </Tag>
-            </div>
-          ) : (
-            <Skeleton active paragraph={{ rows: 2 }} />
-          )}
-        </Card>
-      </div>
-    </div>
   );
 }
 
@@ -427,6 +316,12 @@ const settingsGroups = [
         title: 'Thiết lập in',
         description: 'Mẫu hóa đơn, khổ giấy, logo, QR ngân hàng và nội dung chân trang.',
         icon: <PrinterOutlined />,
+      },
+      {
+        key: '/owner/settings/notifications',
+        title: 'Thiết lập thông báo',
+        description: 'Cấu hình thông báo theo nhân viên, phiên đăng nhập và thanh toán thành công.',
+        icon: <BellOutlined />,
       },
     ],
   },
@@ -587,6 +482,17 @@ const moduleContent: Record<
     description: 'Khung cấu hình mẫu in hóa đơn thanh toán và hóa đơn tạm tính.',
     bullets: ['Khổ giấy 58 / 80 mm', 'Logo, QR và chân trang', 'Tùy chọn nội dung & preview in'],
   },
+  '/owner/settings/notifications': {
+    title: 'Thiết lập thông báo',
+    eyebrow: 'THIẾT LẬP CHỨC NĂNG',
+    description:
+      'Cấu hình nhận thông báo PWA theo tài khoản nhân viên, điều kiện phiên đăng nhập và thanh toán thành công.',
+    bullets: [
+      'Cấu hình thông báo theo nhân viên',
+      'Chỉ thông báo khi còn phiên đăng nhập',
+      'Tùy chọn thông báo PWA (Thanh toán thành công, gọi món, ...)',
+    ],
+  },
   '/owner/settings/audit': {
     title: 'Nhật ký hoạt động',
     eyebrow: 'THIẾT LẬP',
@@ -632,7 +538,7 @@ export function OwnerPortalPage() {
     const section = findSection(location.pathname);
     return section ? [section] : [];
   });
-  const [messageApi, contextHolder] = message.useMessage();
+  const [, contextHolder] = message.useMessage();
 
   const context = useQuery({
     queryKey: ['auth-context'],
@@ -658,6 +564,15 @@ export function OwnerPortalPage() {
     ) {
       return '/owner/settings';
     }
+    const direct = allMenuItems
+      .filter(
+        (item) =>
+          item.key !== '/owner' &&
+          item.key.startsWith('/') &&
+          (location.pathname === item.key || location.pathname.startsWith(`${item.key}/`)),
+      )
+      .toSorted((left, right) => right.key.length - left.key.length)[0];
+    if (direct) return direct.key;
     const match = allMenuItems
       .flatMap((item) => item.children ?? [])
       .filter(
@@ -669,19 +584,22 @@ export function OwnerPortalPage() {
 
   const logout = async () => {
     const csrfToken = context.data?.csrfToken;
-    if (!csrfToken) {
-      navigate('/?tab=owner', { replace: true });
-      return;
-    }
     try {
-      await apiRequest('/api/v1/auth/logout', {
-        method: 'POST',
-        headers: { 'X-CSRF-Token': csrfToken },
-      });
+      if (csrfToken) {
+        await apiRequest<{ loggedOut: boolean; accessLogoutUrl: string | null }>(
+          '/api/v1/auth/logout',
+          {
+            method: 'POST',
+            headers: { 'X-CSRF-Token': csrfToken },
+          },
+        );
+      }
+    } catch {
+      // ignore
+    } finally {
       await queryClient.invalidateQueries({ queryKey: ['auth-context'] });
-      navigate('/?tab=owner', { replace: true });
-    } catch (error) {
-      messageApi.error(error instanceof ApiError ? error.message : 'Không thể đăng xuất.');
+      queryClient.clear();
+      window.location.assign('/?tab=owner&loggedOut=1');
     }
   };
 
@@ -706,124 +624,245 @@ export function OwnerPortalPage() {
 
   return (
     <ConfigProvider theme={{ token: { colorPrimary: BRAND } }}>
-      {contextHolder}
-      <Layout className="owner-shell">
-        {isDesktop ? (
-          sidebar
-        ) : (
-          <Drawer
-            className="owner-mobile-drawer"
-            placement="left"
-            closable={false}
-            onClose={() => setMobileOpen(false)}
-            open={mobileOpen}
-            size={280}
-            styles={{ body: { padding: 0 } }}
-          >
-            {sidebar}
-          </Drawer>
-        )}
-        <Layout>
-          <header className="owner-header">
-            <div className="owner-header__left">
-              {!isDesktop ? (
-                <Button
-                  type="text"
-                  aria-label="Mở menu"
-                  icon={<MenuUnfoldOutlined />}
-                  onClick={() => setMobileOpen(true)}
+      <RealtimeProvider>
+        {contextHolder}
+        <Layout className="owner-shell">
+          {isDesktop ? (
+            sidebar
+          ) : (
+            <Drawer
+              className="owner-mobile-drawer"
+              placement="left"
+              closable={false}
+              onClose={() => setMobileOpen(false)}
+              open={mobileOpen}
+              size={280}
+              styles={{ body: { padding: 0 } }}
+            >
+              {sidebar}
+            </Drawer>
+          )}
+          <Layout>
+            <header className="owner-header">
+              <div className="owner-header__left">
+                {!isDesktop ? (
+                  <Button
+                    type="text"
+                    aria-label="Mở menu"
+                    icon={<MenuUnfoldOutlined />}
+                    onClick={() => setMobileOpen(true)}
+                  />
+                ) : null}
+                <Typography.Text className="owner-header__store">
+                  {settings.data?.name ?? 'Cửa hàng của bạn'}
+                </Typography.Text>
+              </div>
+              <div className="owner-header__actions">
+                <OwnerWeatherChip />
+                <Dropdown
+                  trigger={['click']}
+                  placement="bottomRight"
+                  menu={{
+                    items: [
+                      {
+                        key: 'help-title',
+                        label: (
+                          <div
+                            style={{
+                              padding: '2px 4px',
+                              fontSize: 11.5,
+                              fontWeight: 700,
+                              color: '#64748b',
+                            }}
+                          >
+                            LIÊN HỆ HỖ TRỢ KỸ THUẬT
+                          </div>
+                        ),
+                        disabled: true,
+                      },
+                      {
+                        type: 'divider',
+                      },
+                      {
+                        key: 'call',
+                        icon: <PhoneOutlined style={{ color: '#10b981', fontSize: 16 }} />,
+                        label: (
+                          <a
+                            href="tel:0777464347"
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 2,
+                              padding: '4px 0',
+                            }}
+                          >
+                            <span style={{ fontSize: 12, color: '#64748b', fontWeight: 500 }}>
+                              Gọi điện thoại trực tiếp:
+                            </span>
+                            <strong style={{ color: '#10b981', fontSize: 14 }}>0777 464 347</strong>
+                          </a>
+                        ),
+                      },
+                      {
+                        key: 'zalo',
+                        icon: <MessageOutlined style={{ color: '#0975F7', fontSize: 16 }} />,
+                        label: (
+                          <a
+                            href="https://zalo.me/0816548150"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 2,
+                              padding: '4px 0',
+                            }}
+                          >
+                            <span style={{ fontSize: 12, color: '#64748b', fontWeight: 500 }}>
+                              Nhắn tin tư vấn Zalo:
+                            </span>
+                            <strong style={{ color: '#0975F7', fontSize: 14 }}>0816 548 150</strong>
+                          </a>
+                        ),
+                      },
+                    ],
+                  }}
+                >
+                  <Button
+                    type="text"
+                    icon={<QuestionCircleOutlined />}
+                    className="owner-header__utility"
+                  >
+                    Trợ giúp
+                  </Button>
+                </Dropdown>
+                <PushNotificationControl csrfToken={context.data?.csrfToken} />
+                <Dropdown
+                  trigger={['click']}
+                  menu={{
+                    items: [
+                      {
+                        key: 'account-settings',
+                        icon: <UserOutlined />,
+                        label: 'Thiết lập tài khoản',
+                        onClick: () => navigate('/owner/settings/account'),
+                      },
+                      {
+                        type: 'divider',
+                      },
+                      {
+                        key: 'logout',
+                        icon: <LogoutOutlined />,
+                        label: 'Đăng xuất',
+                        onClick: logout,
+                      },
+                    ],
+                  }}
+                >
+                  <Button type="text" className="owner-account-button">
+                    <Avatar size={34} style={{ background: '#ff5b61' }}>
+                      {context.data.actor.displayName.slice(0, 1).toUpperCase()}
+                    </Avatar>
+                    <span className="owner-account-button__copy">
+                      <strong>{context.data.actor.displayName}</strong>
+                      <small>Chủ cửa hàng</small>
+                    </span>
+                  </Button>
+                </Dropdown>
+              </div>
+            </header>
+            <main className="owner-content">
+              {settings.isError && !settings.isLoading ? (
+                <Alert
+                  className="owner-content__alert"
+                  type="warning"
+                  showIcon
+                  title="Chưa tải được thông tin cửa hàng"
+                  description="Shell vẫn hoạt động; hãy thử tải lại sau."
                 />
               ) : null}
-              <Typography.Text className="owner-header__store">
-                {settings.data?.name ?? 'Cửa hàng của bạn'}
-              </Typography.Text>
-            </div>
-            <div className="owner-header__actions">
-              <Button
-                type="text"
-                icon={<QuestionCircleOutlined />}
-                className="owner-header__utility"
-              >
-                Trợ giúp
-              </Button>
-              <Button type="text" icon={<BellOutlined />} aria-label="Thông báo" />
-              <Dropdown
-                trigger={['click']}
-                menu={{
-                  items: [
-                    {
-                      key: 'logout',
-                      icon: <LogoutOutlined />,
-                      label: 'Đăng xuất',
-                      onClick: logout,
-                    },
-                  ],
-                }}
-              >
-                <Button type="text" className="owner-account-button">
-                  <Avatar size={34} style={{ background: '#ff5b61' }}>
-                    {context.data.actor.displayName.slice(0, 1).toUpperCase()}
-                  </Avatar>
-                  <span className="owner-account-button__copy">
-                    <strong>{context.data.actor.displayName}</strong>
-                    <small>Chủ cửa hàng</small>
-                  </span>
-                </Button>
-              </Dropdown>
-            </div>
-          </header>
-          <main className="owner-content">
-            {settings.isError && !settings.isLoading ? (
-              <Alert
-                className="owner-content__alert"
-                type="warning"
-                showIcon
-                title="Chưa tải được thông tin cửa hàng"
-                description="Shell vẫn hoạt động; hãy thử tải lại sau."
-              />
-            ) : null}
-            {selectedKey === '/owner' ? (
-              <OverviewDashboard settings={settings.data} />
-            ) : location.pathname === '/owner/settings/store' ? (
-              <OwnerStoreSettingsPage />
-            ) : location.pathname === '/owner/settings/areas' ? (
-              <OwnerAreaSettingsPage />
-            ) : location.pathname === '/owner/settings/areas/new' ? (
-              <OwnerAreaCreatePage />
-            ) : location.pathname === '/owner/settings/units' ? (
-              <OwnerUnitSettingsPage />
-            ) : location.pathname.startsWith('/owner/settings/units/') ? (
-              <OwnerUnitDetailPage unitId={location.pathname.split('/').at(-1)!} />
-            ) : location.pathname === '/owner/catalog/products' ? (
-              <OwnerProductListPage />
-            ) : location.pathname === '/owner/catalog/products/new' ? (
-              <OwnerProductFormPage />
-            ) : location.pathname.startsWith('/owner/catalog/products/') ? (
-              <OwnerProductFormPage productId={location.pathname.split('/').at(-1)!} />
-            ) : location.pathname === '/owner/catalog/categories' ? (
-              <OwnerCategoryListPage />
-            ) : location.pathname.startsWith('/owner/catalog/categories/') ? (
-              <OwnerCategoryDetailPage categoryId={location.pathname.split('/').at(-1)!} />
-            ) : location.pathname === '/owner/staff' ? (
-              <OwnerStaffListPage />
-            ) : location.pathname === '/owner/staff/new' ? (
-              <OwnerEmployeeFormPage />
-            ) : location.pathname === '/owner/staff/roles' ? (
-              <OwnerRolesPage />
-            ) : location.pathname === '/owner/staff/roles/new' ? (
-              <OwnerRoleFormPage />
-            ) : location.pathname.startsWith('/owner/staff/roles/') ? (
-              <OwnerRoleFormPage />
-            ) : location.pathname.startsWith('/owner/staff/') ? (
-              <OwnerEmployeeFormPage />
-            ) : selectedKey === '/owner/settings' && location.pathname === '/owner/settings' ? (
-              <SettingsHub onNavigate={(path) => navigate(path)} />
-            ) : (
-              <ModulePlaceholder path={location.pathname} />
-            )}
-          </main>
+              {selectedKey === '/owner' ? (
+                <OwnerDashboardPage settings={settings.data} />
+              ) : location.pathname === '/owner/settings/store' ? (
+                <OwnerStoreSettingsPage />
+              ) : location.pathname === '/owner/qr-order/settings' ? (
+                <OwnerQrOrderSettingsPage />
+              ) : location.pathname === '/owner/settings/account' ? (
+                <OwnerAccountSettingsPage />
+              ) : location.pathname === '/owner/settings/areas' ? (
+                <OwnerAreaSettingsPage />
+              ) : location.pathname === '/owner/settings/areas/new' ? (
+                <OwnerAreaCreatePage />
+              ) : location.pathname === '/owner/settings/printing' ? (
+                <OwnerPrintSettingsPage />
+              ) : location.pathname === '/owner/settings/printing/template' ? (
+                <OwnerPrintTemplateEditPage />
+              ) : location.pathname === '/owner/settings/notifications' ? (
+                <OwnerNotificationSettingsPage />
+              ) : location.pathname === '/owner/settings/units' ? (
+                <OwnerUnitSettingsPage />
+              ) : location.pathname.startsWith('/owner/settings/units/') ? (
+                <OwnerUnitDetailPage unitId={location.pathname.split('/').at(-1)!} />
+              ) : location.pathname === '/owner/catalog/products' ? (
+                <OwnerProductListPage />
+              ) : location.pathname === '/owner/catalog/products/new' ? (
+                <OwnerProductFormPage />
+              ) : location.pathname.startsWith('/owner/catalog/products/') ? (
+                <OwnerProductFormPage productId={location.pathname.split('/').at(-1)!} />
+              ) : location.pathname === '/owner/catalog/categories' ? (
+                <OwnerCategoryListPage />
+              ) : location.pathname.startsWith('/owner/catalog/categories/') ? (
+                <OwnerCategoryDetailPage categoryId={location.pathname.split('/').at(-1)!} />
+              ) : location.pathname === '/owner/invoices' ? (
+                <OwnerInvoicesPage />
+              ) : location.pathname === '/owner/reports/revenue' ? (
+                <OwnerRevenueReportPage />
+              ) : location.pathname === '/owner/reports/products' ? (
+                <OwnerProductReportPage />
+              ) : location.pathname === '/owner/promotions' ? (
+                <OwnerPromotionListPage />
+              ) : location.pathname === '/owner/promotions/new' ? (
+                <OwnerPromotionFormPage />
+              ) : location.pathname.startsWith('/owner/promotions/') ? (
+                <OwnerPromotionFormPage promotionId={location.pathname.split('/')[3]!} />
+              ) : location.pathname === '/owner/customers' ? (
+                <OwnerCustomerListPage />
+              ) : location.pathname === '/owner/customers/new' ? (
+                <OwnerCustomerFormPage />
+              ) : location.pathname.endsWith('/edit') &&
+                location.pathname.startsWith('/owner/customers/') ? (
+                <OwnerCustomerFormPage customerId={location.pathname.split('/')[3]!} />
+              ) : location.pathname.startsWith('/owner/customers/') ? (
+                <OwnerCustomerDetailPage customerId={location.pathname.split('/')[3]!} />
+              ) : location.pathname === '/owner/customer-groups' ? (
+                <OwnerCustomerGroupListPage />
+              ) : location.pathname === '/owner/customer-groups/new' ? (
+                <OwnerCustomerGroupFormPage />
+              ) : location.pathname.startsWith('/owner/customer-groups/') ? (
+                <OwnerCustomerGroupFormPage groupId={location.pathname.split('/')[3]!} />
+              ) : location.pathname === '/owner/staff' ? (
+                <OwnerStaffListPage />
+              ) : location.pathname === '/owner/staff/new' ? (
+                <OwnerEmployeeFormPage />
+              ) : location.pathname === '/owner/staff/roles' ? (
+                <OwnerRolesPage />
+              ) : location.pathname === '/owner/staff/roles/new' ? (
+                <OwnerRoleFormPage />
+              ) : location.pathname.startsWith('/owner/staff/roles/') ? (
+                <OwnerRoleFormPage />
+              ) : location.pathname.startsWith('/owner/staff/') ? (
+                <OwnerEmployeeFormPage />
+              ) : selectedKey === '/owner/settings' && location.pathname === '/owner/settings' ? (
+                <SettingsHub onNavigate={(path) => navigate(path)} />
+              ) : (
+                <ModulePlaceholder path={location.pathname} />
+              )}
+            </main>
+          </Layout>
         </Layout>
-      </Layout>
+      </RealtimeProvider>
     </ConfigProvider>
   );
 }
+import 'antd/dist/reset.css';
+import '@client/styles/base.css';

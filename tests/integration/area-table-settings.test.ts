@@ -1,9 +1,10 @@
 import { env } from 'cloudflare:workers';
 import { beforeAll, describe, expect, it } from 'vitest';
 
-import { createAreaLayoutSchema } from '@contracts/catalog';
+import { createAreaLayoutSchema, reorderAreasSchema } from '@contracts/catalog';
 import { CatalogService } from '@server/services/catalog-service';
 import { PlatformService } from '@server/services/platform-service';
+import { PosService } from '@server/services/pos-service';
 
 describe('Owner area and table settings', () => {
   let storeId: string;
@@ -70,7 +71,51 @@ describe('Owner area and table settings', () => {
     ).rejects.toMatchObject({ code: 'TABLE_ORDER_INVALID' });
   });
 
-  it('renames and soft-deletes an available table', async () => {
+  it('assigns a priced time product to an available table and blocks occupied changes', async () => {
+    const timeProduct = await catalog.createProduct(storeId, {
+      name: 'Giờ VIP',
+      productType: 'TIME',
+      variants: [],
+    });
+    await catalog.upsertPricing(storeId, {
+      productId: timeProduct.id,
+      basePriceVnd: 90_000,
+      baseDurationSeconds: 3600,
+      calculationMode: 'ACTUAL_TIME',
+      roundingUnitVnd: 1000,
+      firstPeriod: { enabled: false },
+      specialWindows: [],
+    });
+    const [layout] = await catalog.listAreaLayouts(storeId);
+    const table = layout!.tables[0]!;
+    await catalog.updateTablePricing(storeId, table.id, timeProduct.id);
+    expect((await catalog.listAreaLayouts(storeId))[0]!.tables[0]).toMatchObject({
+      id: table.id,
+      timeProductId: timeProduct.id,
+      timeProductName: 'Giờ VIP',
+    });
+    await env.DB.prepare("UPDATE service_tables SET status = 'OCCUPIED' WHERE id = ?")
+      .bind(table.id)
+      .run();
+    await expect(
+      catalog.updateTablePricing(storeId, table.id, timeProduct.id),
+    ).rejects.toMatchObject({
+      code: 'SERVICE_TABLE_OCCUPIED',
+    });
+    await env.DB.prepare("UPDATE service_tables SET status = 'AVAILABLE' WHERE id = ?")
+      .bind(table.id)
+      .run();
+
+    // Switch table pricing back to unpriced (null)
+    await catalog.updateTablePricing(storeId, table.id, null);
+    expect((await catalog.listAreaLayouts(storeId))[0]!.tables[0]).toMatchObject({
+      id: table.id,
+      timeProductId: null,
+      timeProductName: null,
+    });
+  });
+
+  it('renames and deletes an available table', async () => {
     const [layout] = await catalog.listAreaLayouts(storeId);
     const table = layout!.tables[0]!;
 
@@ -85,7 +130,33 @@ describe('Owner area and table settings', () => {
     )
       .bind(table.id)
       .first<{ name: string; status: string }>();
-    expect(deleted).toEqual({ name: 'Phòng VIP', status: 'DISABLED' });
+    expect(deleted).toBeNull();
+  });
+
+  it('pauses and resumes a table status and blocks pausing when occupied', async () => {
+    const [layout] = await catalog.listAreaLayouts(storeId);
+    const table = layout!.tables[0]!;
+
+    // Pause table -> DISABLED
+    await catalog.updateTableStatus(storeId, table.id, 'DISABLED');
+    const [disabledLayout] = await catalog.listAreaLayouts(storeId);
+    expect(disabledLayout!.tables[0]!.status).toBe('DISABLED');
+
+    // Resume table -> AVAILABLE
+    await catalog.updateTableStatus(storeId, table.id, 'AVAILABLE');
+    const [resumedLayout] = await catalog.listAreaLayouts(storeId);
+    expect(resumedLayout!.tables[0]!.status).toBe('AVAILABLE');
+
+    // Block pausing occupied table
+    await env.DB.prepare("UPDATE service_tables SET status = 'OCCUPIED' WHERE id = ?")
+      .bind(table.id)
+      .run();
+    await expect(catalog.updateTableStatus(storeId, table.id, 'DISABLED')).rejects.toMatchObject({
+      code: 'SERVICE_TABLE_OCCUPIED',
+    });
+    await env.DB.prepare("UPDATE service_tables SET status = 'AVAILABLE' WHERE id = ?")
+      .bind(table.id)
+      .run();
   });
 
   it('deletes an available area layout and blocks deletion while a table is occupied', async () => {
@@ -106,5 +177,72 @@ describe('Owner area and table settings', () => {
       code: 'AREA_HAS_OCCUPIED_TABLES',
     });
     expect((await catalog.listAreaLayouts(storeId))[0]!.id).toBe(occupiedArea.id);
+  });
+
+  it('creates individual tables in an existing area and renames the area', async () => {
+    const [layout] = await catalog.listAreaLayouts(storeId);
+    await env.DB.prepare("UPDATE service_tables SET status = 'AVAILABLE' WHERE id = ?")
+      .bind(layout!.tables[0]!.id)
+      .run();
+
+    const createdTable = await catalog.createTable({
+      storeId,
+      areaId: layout!.id,
+      name: 'Bàn thêm mới',
+    });
+    expect(createdTable.name).toBe('Bàn thêm mới');
+
+    await catalog.updateNamed(storeId, 'areas', layout!.id, 'Tầng 1 VIP');
+
+    const [updated] = await catalog.listAreaLayouts(storeId);
+    expect(updated!.name).toBe('Tầng 1 VIP');
+    expect(updated!.tables).toHaveLength(2);
+    expect(updated!.tables.some((t) => t.name === 'Bàn thêm mới')).toBe(true);
+  });
+
+  it('validates reorderAreasSchema correctly', () => {
+    const validId1 = crypto.randomUUID();
+    const validId2 = crypto.randomUUID();
+    expect(reorderAreasSchema.safeParse({ areaIds: [] }).success).toBe(false);
+    expect(reorderAreasSchema.safeParse({ areaIds: [validId1, validId1] }).success).toBe(false);
+    expect(reorderAreasSchema.safeParse({ areaIds: [validId1, validId2] }).success).toBe(true);
+  });
+
+  it('persists area order, automatically increments sort_order on create, and updates POS table listing order', async () => {
+    // Create second area "Tầng 2"
+    await catalog.createAreaLayout(storeId, {
+      name: 'Tầng 2',
+      tables: [{ name: 'Bàn 201' }, { name: 'Bàn 202' }],
+    });
+    // Create third area "Sân thượng"
+    await catalog.createAreaLayout(storeId, {
+      name: 'Sân thượng',
+      tables: [{ name: 'Bàn VIP 01' }],
+    });
+
+    const layoutsBefore = await catalog.listAreaLayouts(storeId);
+    expect(layoutsBefore.length).toBe(3);
+    const [firstArea, secondArea, thirdArea] = layoutsBefore;
+    expect(firstArea!.sortOrder).toBeLessThan(secondArea!.sortOrder);
+    expect(secondArea!.sortOrder).toBeLessThan(thirdArea!.sortOrder);
+
+    // Reorder: Move Tầng 2 to first, Sân thượng to second, Tầng 1 to last
+    const desiredOrder = [secondArea!.id, thirdArea!.id, firstArea!.id];
+    await catalog.reorderAreas(storeId, desiredOrder);
+
+    const layoutsAfter = await catalog.listAreaLayouts(storeId);
+    expect(layoutsAfter.map((a) => a.id)).toEqual(desiredOrder);
+    expect(layoutsAfter.map((a) => a.sortOrder)).toEqual([0, 1, 2]);
+
+    // Check PosService listTables respects the new area sort order
+    const pos = new PosService(env);
+    const posTables = await pos.listTables(storeId);
+    const areaSequenceInPos = [...new Set(posTables.map((t) => t.areaId))];
+    expect(areaSequenceInPos).toEqual(desiredOrder);
+
+    // Rejects incomplete list
+    await expect(catalog.reorderAreas(storeId, [secondArea!.id])).rejects.toMatchObject({
+      code: 'AREA_ORDER_INVALID',
+    });
   });
 });

@@ -1,10 +1,11 @@
+import { DEFAULT_STORE_UNITS } from '@contracts/catalog';
 import type { PricingConfigSnapshot } from '@domain/pricing/types';
 
 type NamedTable = 'areas' | 'categories' | 'units';
 
 const namedSelects: Record<NamedTable, string> = {
   areas:
-    'SELECT id, name, sort_order AS sortOrder, status FROM areas WHERE store_id = ? ORDER BY sort_order, name COLLATE NOCASE',
+    'SELECT id, name, sort_order AS sortOrder, status FROM areas WHERE store_id = ? ORDER BY sort_order, name COLLATE NOCASE, created_at, id',
   categories: `SELECT c.id, c.name, c.sort_order AS sortOrder, c.status,
             (SELECT COUNT(*) FROM products p
              WHERE p.category_id = c.id AND p.store_id = c.store_id AND p.status = 'ACTIVE') AS productCount
@@ -27,6 +28,8 @@ export interface AreaLayoutRow {
   tableName: string | null;
   tableStatus: 'AVAILABLE' | 'OCCUPIED' | null;
   tableSortOrder: number | null;
+  timeProductId: string | null;
+  timeProductName: string | null;
 }
 
 export interface ServiceTableSummaryRow {
@@ -65,11 +68,78 @@ export interface ProductDetailRow {
   mediaId: string | null;
 }
 
+export interface CatalogImportProductRow extends ProductDetailRow {
+  updatedAt: number;
+}
+
+export interface CatalogImportVariantRow {
+  id: string;
+  productId: string;
+  displayCode: string;
+  name: string;
+  salePriceVnd: number | null;
+  costPriceVnd: number;
+  promptPrice: number;
+}
+
+export interface CatalogImportNamedRow {
+  id: string;
+  name: string;
+}
+
+export interface CatalogImportPricingRow {
+  productId: string;
+  basePriceVnd: number;
+  baseDurationSeconds: number;
+  calculationMode: 'ACTUAL_TIME' | 'TIME_BLOCK';
+  roundingUnitVnd: 0 | 100 | 500 | 1000 | 5000;
+  firstPeriodEnabled: number;
+  firstPeriodDurationSeconds: number | null;
+  firstPeriodPrice: number | null;
+}
+
+export interface CatalogImportMutationInput {
+  action: 'CREATE' | 'UPDATE';
+  product: {
+    id: string;
+    expectedUpdatedAt: number | null;
+    categoryId: string | null;
+    unitId: string | null;
+    name: string;
+    description: string | null;
+    productType: 'QUANTITY' | 'WEIGHT' | 'TIME';
+    avatarColor: string | null;
+  };
+  variants: Array<{
+    id: string;
+    displayCode: string;
+    name: string;
+    salePriceVnd: number | null;
+    costPriceVnd: number;
+    promptPrice: boolean;
+  }>;
+  pricing: {
+    basePriceVnd: number;
+    baseDurationSeconds: number;
+    calculationMode: 'ACTUAL_TIME' | 'TIME_BLOCK';
+    roundingUnitVnd: 0 | 100 | 500 | 1000 | 5000;
+    firstPeriod: { enabled: false } | { enabled: true; durationSeconds: number; priceVnd: number };
+  } | null;
+}
+
+export interface NamedRow {
+  id: string;
+  name: string;
+  sortOrder?: number;
+  status?: 'ACTIVE' | 'DISABLED';
+  productCount?: number;
+}
+
 export class CatalogRepository {
   constructor(private readonly db: D1Database) {}
 
   async listNamed(storeId: string, table: NamedTable) {
-    return this.db.prepare(namedSelects[table]).bind(storeId).all();
+    return this.db.prepare(namedSelects[table]).bind(storeId).all<NamedRow>();
   }
 
   async listUnits(storeId: string, input: { page: number; pageSize: number; search: string }) {
@@ -146,6 +216,29 @@ export class CatalogRepository {
       .run();
   }
 
+  async seedDefaultUnits(storeId: string, now: number) {
+    const existing = await this.db
+      .prepare('SELECT LOWER(name) AS name FROM units WHERE store_id = ?')
+      .bind(storeId)
+      .all<{ name: string }>();
+    const existingSet = new Set((existing.results ?? []).map((r) => r.name.trim().toLowerCase()));
+    const missing = DEFAULT_STORE_UNITS.filter(
+      (unitName) => !existingSet.has(unitName.trim().toLowerCase()),
+    );
+    if (missing.length === 0) {
+      return { insertedCount: 0 };
+    }
+    const statements = missing.map((unitName) =>
+      this.db
+        .prepare(
+          'INSERT INTO units (id, store_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+        )
+        .bind(crypto.randomUUID(), storeId, unitName, now, now),
+    );
+    await this.db.batch(statements);
+    return { insertedCount: missing.length };
+  }
+
   deleteUnit(storeId: string, unitId: string) {
     return this.db
       .prepare('DELETE FROM units WHERE id = ? AND store_id = ?')
@@ -181,7 +274,7 @@ export class CatalogRepository {
 
   updateNamed(input: {
     storeId: string;
-    table: 'categories' | 'units';
+    table: 'areas' | 'categories' | 'units';
     id: string;
     name: string;
     now: number;
@@ -195,7 +288,7 @@ export class CatalogRepository {
       .run();
   }
 
-  findNamed(storeId: string, table: 'categories' | 'units', id: string) {
+  findNamed(storeId: string, table: 'areas' | 'categories' | 'units', id: string) {
     return this.db
       .prepare(`SELECT id, name FROM ${table} WHERE id = ? AND store_id = ? LIMIT 1`)
       .bind(id, storeId)
@@ -229,12 +322,16 @@ export class CatalogRepository {
           a.id AS areaId, a.name AS areaName, a.sort_order AS areaSortOrder,
           st.id AS tableId, COALESCE(st.display_name, st.name) AS tableName,
           st.status AS tableStatus,
-          st.sort_order AS tableSortOrder
+          st.sort_order AS tableSortOrder,
+          CASE WHEN tp.is_system = 1 THEN NULL ELSE st.time_product_id END AS timeProductId,
+          CASE WHEN tp.is_system = 1 THEN NULL ELSE tp.name END AS timeProductName
         FROM areas a
         LEFT JOIN service_tables st
-          ON st.area_id = a.id AND st.store_id = a.store_id AND st.status != 'DISABLED'
+          ON st.area_id = a.id AND st.store_id = a.store_id
+        LEFT JOIN products tp
+          ON tp.id = st.time_product_id AND tp.store_id = st.store_id
         WHERE a.store_id = ? AND a.status = 'ACTIVE'
-        ORDER BY a.sort_order, a.name COLLATE NOCASE, st.sort_order, st.created_at, st.id`,
+        ORDER BY a.sort_order, a.name COLLATE NOCASE, a.created_at, a.id, st.sort_order, COALESCE(st.display_name, st.name) COLLATE NOCASE, st.created_at, st.id`,
       )
       .bind(storeId)
       .all<AreaLayoutRow>();
@@ -260,9 +357,13 @@ export class CatalogRepository {
         .prepare(
           `INSERT INTO areas (
             id, store_id, name, sort_order, status, created_at, updated_at
-          ) VALUES (?, ?, ?, 0, 'ACTIVE', ?, ?)`,
+          ) VALUES (
+            ?, ?, ?,
+            (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM areas WHERE store_id = ? AND status = 'ACTIVE'),
+            'ACTIVE', ?, ?
+          )`,
         )
-        .bind(input.areaId, input.storeId, input.name, input.now, input.now),
+        .bind(input.areaId, input.storeId, input.name, input.storeId, input.now, input.now),
       ...input.tables.map((table) =>
         this.db
           .prepare(
@@ -307,6 +408,54 @@ export class CatalogRepository {
       .run();
   }
 
+  findServiceTablePricing(storeId: string, tableId: string) {
+    return this.db
+      .prepare(
+        `SELECT id, status, time_product_id AS timeProductId
+         FROM service_tables WHERE id = ? AND store_id = ? LIMIT 1`,
+      )
+      .bind(tableId, storeId)
+      .first<{
+        id: string;
+        status: 'AVAILABLE' | 'OCCUPIED' | 'DISABLED';
+        timeProductId: string;
+      }>();
+  }
+
+  updateServiceTablePricing(storeId: string, tableId: string, timeProductId: string, now: number) {
+    return this.db
+      .prepare(
+        `UPDATE service_tables
+         SET time_product_id = ?, version = version + 1, updated_at = ?
+         WHERE id = ? AND store_id = ? AND status = 'AVAILABLE'`,
+      )
+      .bind(timeProductId, now, tableId, storeId)
+      .run();
+  }
+
+  updateServiceTableStatus(
+    storeId: string,
+    tableId: string,
+    status: 'AVAILABLE' | 'DISABLED',
+    now: number,
+  ) {
+    return this.db
+      .prepare(
+        `UPDATE service_tables
+         SET status = ?, version = version + 1, updated_at = ?
+         WHERE id = ? AND store_id = ? AND status != 'OCCUPIED'`,
+      )
+      .bind(status, now, tableId, storeId)
+      .run();
+  }
+
+  deleteServiceTable(storeId: string, tableId: string) {
+    return this.db
+      .prepare("DELETE FROM service_tables WHERE id = ? AND store_id = ? AND status != 'OCCUPIED'")
+      .bind(tableId, storeId)
+      .run();
+  }
+
   disableServiceTable(storeId: string, tableId: string, now: number) {
     return this.db
       .prepare(
@@ -318,11 +467,36 @@ export class CatalogRepository {
       .run();
   }
 
+  listActiveAreaIds(storeId: string) {
+    return this.db
+      .prepare(
+        `SELECT id FROM areas
+         WHERE store_id = ? AND status = 'ACTIVE'
+         ORDER BY sort_order, name COLLATE NOCASE, created_at, id`,
+      )
+      .bind(storeId)
+      .all<{ id: string }>();
+  }
+
+  reorderAreas(input: { storeId: string; areaIds: string[]; now: number }) {
+    return this.db.batch(
+      input.areaIds.map((areaId, sortOrder) =>
+        this.db
+          .prepare(
+            `UPDATE areas
+             SET sort_order = ?, updated_at = ?
+             WHERE id = ? AND store_id = ? AND status = 'ACTIVE'`,
+          )
+          .bind(sortOrder, input.now, areaId, input.storeId),
+      ),
+    );
+  }
+
   listActiveServiceTableIds(storeId: string, areaId: string) {
     return this.db
       .prepare(
         `SELECT id FROM service_tables
-         WHERE store_id = ? AND area_id = ? AND status != 'DISABLED'
+         WHERE store_id = ? AND area_id = ?
          ORDER BY sort_order, created_at, id`,
       )
       .bind(storeId, areaId)
@@ -341,7 +515,7 @@ export class CatalogRepository {
           .prepare(
             `UPDATE service_tables
              SET sort_order = ?, version = version + 1, updated_at = ?
-             WHERE id = ? AND store_id = ? AND area_id = ? AND status != 'DISABLED'`,
+             WHERE id = ? AND store_id = ? AND area_id = ?`,
           )
           .bind(sortOrder, input.now, tableId, input.storeId, input.areaId),
       ),
@@ -721,6 +895,249 @@ export class CatalogRepository {
       .all();
   }
 
+  async loadImportSnapshot(storeId: string) {
+    const [products, variants, categories, units, pricing] = await this.db.batch([
+      this.db
+        .prepare(
+          `SELECT p.id, p.name, p.description, p.product_type AS productType,
+                  p.status, p.category_id AS categoryId, c.name AS categoryName,
+                  p.unit_id AS unitId, u.name AS unitName,
+                  p.avatar_type AS avatarType, p.avatar_color AS avatarColor,
+                  p.media_id AS mediaId, p.updated_at AS updatedAt
+           FROM products p
+           LEFT JOIN categories c ON c.id = p.category_id AND c.store_id = p.store_id
+           LEFT JOIN units u ON u.id = p.unit_id AND u.store_id = p.store_id
+           WHERE p.store_id = ? AND p.is_system = 0 AND p.status = 'ACTIVE'`,
+        )
+        .bind(storeId),
+      this.db
+        .prepare(
+          `SELECT id, product_id AS productId, display_code AS displayCode, name,
+                  sale_price AS salePriceVnd, cost_price AS costPriceVnd,
+                  prompt_price AS promptPrice
+           FROM product_variants WHERE store_id = ? AND status = 'ACTIVE'`,
+        )
+        .bind(storeId),
+      this.db
+        .prepare("SELECT id, name FROM categories WHERE store_id = ? AND status = 'ACTIVE'")
+        .bind(storeId),
+      this.db.prepare('SELECT id, name FROM units WHERE store_id = ?').bind(storeId),
+      this.db
+        .prepare(
+          `SELECT product_id AS productId, base_price AS basePriceVnd,
+                  base_duration_seconds AS baseDurationSeconds,
+                  calculation_mode AS calculationMode, rounding_unit AS roundingUnitVnd,
+                  first_period_enabled AS firstPeriodEnabled,
+                  first_period_duration_seconds AS firstPeriodDurationSeconds,
+                  first_period_price AS firstPeriodPrice
+           FROM time_price_configs WHERE store_id = ?`,
+        )
+        .bind(storeId),
+    ]);
+    return {
+      products: products!.results as CatalogImportProductRow[],
+      variants: variants!.results as CatalogImportVariantRow[],
+      categories: categories!.results as CatalogImportNamedRow[],
+      units: units!.results as CatalogImportNamedRow[],
+      pricing: pricing!.results as CatalogImportPricingRow[],
+    };
+  }
+
+  async commitCatalogImportGroup(storeId: string, input: CatalogImportMutationInput, now: number) {
+    const product = input.product;
+    const statements: D1PreparedStatement[] = [
+      input.action === 'CREATE'
+        ? this.db
+            .prepare(
+              `INSERT INTO products (
+                id, store_id, category_id, unit_id, name, description, product_type,
+                status, avatar_type, avatar_color, media_id, created_at, updated_at
+              )
+              SELECT ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 'COLOR', ?, NULL, ?, ?
+              WHERE NOT EXISTS (
+                SELECT 1 FROM products
+                WHERE store_id = ? AND is_system = 0 AND status = 'ACTIVE'
+                  AND LOWER(TRIM(name)) = LOWER(TRIM(?))
+              )`,
+            )
+            .bind(
+              product.id,
+              storeId,
+              product.categoryId,
+              product.unitId,
+              product.name,
+              product.description,
+              product.productType,
+              product.avatarColor,
+              now,
+              now,
+              storeId,
+              product.name,
+            )
+        : this.db
+            .prepare(
+              `UPDATE products
+               SET category_id = ?, unit_id = ?, name = ?, description = ?, product_type = ?,
+                   avatar_type = 'COLOR', avatar_color = ?, media_id = NULL, updated_at = ?
+               WHERE id = ? AND store_id = ? AND is_system = 0 AND status = 'ACTIVE'
+                 AND updated_at = ?`,
+            )
+            .bind(
+              product.categoryId,
+              product.unitId,
+              product.name,
+              product.description,
+              product.productType,
+              product.avatarColor,
+              now,
+              product.id,
+              storeId,
+              product.expectedUpdatedAt,
+            ),
+      ...(input.action === 'UPDATE' && product.productType === 'TIME'
+        ? [
+            this.db
+              .prepare(
+                `UPDATE product_variants SET status = 'DISABLED', updated_at = ?
+                 WHERE product_id = ? AND store_id = ? AND status = 'ACTIVE'`,
+              )
+              .bind(now, product.id, storeId),
+          ]
+        : []),
+      ...input.variants.map((variant) =>
+        this.db
+          .prepare(
+            `INSERT INTO product_variants (
+              id, store_id, product_id, display_code, name, sale_price, cost_price,
+              prompt_price, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+              display_code = excluded.display_code, name = excluded.name,
+              sale_price = excluded.sale_price, cost_price = excluded.cost_price,
+              prompt_price = excluded.prompt_price, status = 'ACTIVE', updated_at = excluded.updated_at`,
+          )
+          .bind(
+            variant.id,
+            storeId,
+            product.id,
+            variant.displayCode,
+            variant.name,
+            variant.salePriceVnd,
+            variant.costPriceVnd,
+            variant.promptPrice ? 1 : 0,
+            now,
+            now,
+          ),
+      ),
+      ...(input.pricing
+        ? [
+            this.db
+              .prepare(
+                `INSERT INTO time_price_configs (
+                  id, store_id, product_id, base_price, base_duration_seconds,
+                  calculation_mode, rounding_unit, first_period_enabled,
+                  first_period_duration_seconds, first_period_price, version, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                ON CONFLICT(store_id, product_id) DO UPDATE SET
+                  base_price = excluded.base_price,
+                  base_duration_seconds = excluded.base_duration_seconds,
+                  calculation_mode = excluded.calculation_mode,
+                  rounding_unit = excluded.rounding_unit,
+                  first_period_enabled = excluded.first_period_enabled,
+                  first_period_duration_seconds = excluded.first_period_duration_seconds,
+                  first_period_price = excluded.first_period_price,
+                  version = time_price_configs.version + 1,
+                  updated_at = excluded.updated_at`,
+              )
+              .bind(
+                crypto.randomUUID(),
+                storeId,
+                product.id,
+                input.pricing.basePriceVnd,
+                input.pricing.baseDurationSeconds,
+                input.pricing.calculationMode,
+                input.pricing.roundingUnitVnd,
+                input.pricing.firstPeriod.enabled ? 1 : 0,
+                input.pricing.firstPeriod.enabled
+                  ? input.pricing.firstPeriod.durationSeconds
+                  : null,
+                input.pricing.firstPeriod.enabled ? input.pricing.firstPeriod.priceVnd : null,
+                now,
+                now,
+              ),
+          ]
+        : []),
+    ];
+    const result = await this.db.batch(statements);
+    if ((result[0]?.meta.changes ?? 0) !== 1) {
+      return { committed: false };
+    }
+    return { committed: true };
+  }
+
+  async createCatalogImportNamed(input: {
+    storeId: string;
+    categories: Array<{ id: string; name: string }>;
+    units: Array<{ id: string; name: string }>;
+    now: number;
+  }) {
+    const statements: D1PreparedStatement[] = [
+      ...input.categories.map((category) =>
+        this.db
+          .prepare(
+            `INSERT INTO categories (
+              id, store_id, name, sort_order, status, created_at, updated_at
+            ) VALUES (?, ?, ?, 0, 'ACTIVE', ?, ?)`,
+          )
+          .bind(category.id, input.storeId, category.name, input.now, input.now),
+      ),
+      ...input.units.map((unit) =>
+        this.db
+          .prepare(
+            'INSERT INTO units (id, store_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+          )
+          .bind(unit.id, input.storeId, unit.name, input.now, input.now),
+      ),
+    ];
+    for (let index = 0; index < statements.length; index += 50) {
+      await this.db.batch(statements.slice(index, index + 50));
+    }
+  }
+
+  findCatalogImportCommand(storeId: string, idempotencyKey: string) {
+    return this.db
+      .prepare(
+        `SELECT payload_hash AS payloadHash, result_json AS resultJson
+         FROM catalog_import_commands WHERE store_id = ? AND idempotency_key = ? LIMIT 1`,
+      )
+      .bind(storeId, idempotencyKey)
+      .first<{ payloadHash: string; resultJson: string }>();
+  }
+
+  recordCatalogImportCommand(input: {
+    storeId: string;
+    idempotencyKey: string;
+    payloadHash: string;
+    resultJson: string;
+    now: number;
+  }) {
+    return this.db
+      .prepare(
+        `INSERT INTO catalog_import_commands (
+          id, store_id, idempotency_key, payload_hash, result_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        crypto.randomUUID(),
+        input.storeId,
+        input.idempotencyKey,
+        input.payloadHash,
+        input.resultJson,
+        input.now,
+      )
+      .run();
+  }
+
   findTimeProduct(storeId: string, productId: string) {
     return this.db
       .prepare(
@@ -808,6 +1225,41 @@ export class CatalogRepository {
     return { configId, version: nextVersion };
   }
 
+  async createServiceTablesBatch(input: {
+    storeId: string;
+    areaId: string;
+    timeProductId: string;
+    tables: Array<{ id: string; name: string; sortOrder: number }>;
+    now: number;
+  }) {
+    const statements = input.tables.map((table) =>
+      this.db
+        .prepare(
+          `INSERT INTO service_tables (
+            id, store_id, area_id, time_product_id, name, sort_order,
+            status, version, created_at, updated_at
+          )
+          SELECT ?, ?, a.id, p.id, ?, ?, 'AVAILABLE', 1, ?, ?
+          FROM areas a, products p
+          WHERE a.id = ? AND a.store_id = ? AND a.status = 'ACTIVE'
+            AND p.id = ? AND p.store_id = ? AND p.product_type = 'TIME' AND p.status = 'ACTIVE'`,
+        )
+        .bind(
+          table.id,
+          input.storeId,
+          table.name,
+          table.sortOrder,
+          input.now,
+          input.now,
+          input.areaId,
+          input.storeId,
+          input.timeProductId,
+          input.storeId,
+        ),
+    );
+    return this.db.batch(statements);
+  }
+
   async createServiceTable(input: {
     id: string;
     storeId: string;
@@ -855,7 +1307,7 @@ export class CatalogRepository {
         JOIN areas a ON a.id = st.area_id AND a.store_id = st.store_id
         JOIN products p ON p.id = st.time_product_id AND p.store_id = st.store_id
         WHERE st.store_id = ?
-        ORDER BY a.sort_order, st.sort_order, COALESCE(st.display_name, st.name) COLLATE NOCASE`,
+        ORDER BY a.sort_order, a.name COLLATE NOCASE, a.created_at, a.id, st.sort_order, COALESCE(st.display_name, st.name) COLLATE NOCASE, st.created_at, st.id`,
       )
       .bind(storeId)
       .all();

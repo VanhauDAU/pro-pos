@@ -6,6 +6,7 @@
     "lib": ["ES2023", "DOM", "WebWorker"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true,
@@ -18,10 +19,48 @@
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
     "paths": {
+      "@client/*": ["./src/client/*"],
       "@server/*": ["./src/server/*"],
       "@contracts/*": ["./src/contracts/*"],
-      "@domain/*": ["./src/domain/*"]
+      "@domain/*": ["./src/domain/*"],
+      "@printing/*": ["./src/printing/*"]
     }
   },
-  "include": ["tests", "src/server", "src/contracts", "src/domain", "worker-configuration.d.ts"]
+  "include": [
+    "tests",
+    "src/server",
+    "src/contracts",
+    "src/domain",
+    "src/printing",
+    "src/client/features/weather",
+    "src/client/features/guest/guest-assistant.ts",
+    "src/client/features/auth/employee-login-cache.ts",
+    "src/client/features/auth/owner-login-cache.ts",
+    "src/client/features/bootstrap/app-bootstrap.ts",
+    "src/client/features/pos/payment-return-state.ts",
+    "src/client/features/pos/payment-navigation.ts",
+    "src/client/features/pos/pos-customer-access.ts",
+    "src/client/features/pos/pos-error.ts",
+    "src/client/features/pos/pos-order-query.ts",
+    "src/client/features/pos/pos-notification-tracker.ts",
+    "src/client/features/pos/pos-overview-delta.ts",
+    "src/client/realtime/client.ts",
+    "src/client/features/owner/catalog-excel.ts",
+    "src/client/features/owner/print-preview-sample.ts",
+    "src/client/features/owner/staff-presence.ts",
+    "src/client/lib/pos-receipt-printer.ts",
+    "src/client/lib/print-document-identity.ts",
+    "src/client/lib/print-performance.ts",
+    "src/client/lib/print-bridge-service.ts",
+    "apps/print-agent/src",
+    "src/client/lib/onboarding-audio.ts",
+    "src/client/lib/sound.ts",
+    "src/client/lib/api.ts",
+    "src/client/lib/pos-performance.ts",
+    "src/client/lib/request-activity.ts",
+    "src/client/lib/zip.ts",
+    "src/client/lib/format-bytes.ts",
+    "src/client/env.d.ts",
+    "worker-configuration.d.ts"
+  ]
 }

@@ -1,0 +1,602 @@
+import type { QueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
+
+import {
+  REALTIME_SCHEMA_VERSION,
+  REALTIME_SUBPROTOCOL,
+  type RealtimeEventV1,
+  type RealtimeServerFrame,
+  type RealtimeSyncResponse,
+} from '@contracts/realtime';
+import { apiRequest } from '@client/lib/api';
+import { playPosSound } from '@client/lib/sound';
+import { recordPwaPrintTcpStart } from '@client/lib/print-performance';
+import type { PosOverviewOrder, PosOverviewSnapshot, PosOverviewTable } from '@contracts/pos';
+import { mergePosOverviewDelta } from '@client/features/pos/pos-overview-delta';
+
+export type RealtimeConnectionStatus = 'DISABLED' | 'CONNECTING' | 'CONNECTED' | 'RECONNECTING';
+
+export function pollingIntervalForRealtime(
+  status: RealtimeConnectionStatus,
+  fallbackMs: number,
+): number | false {
+  return status === 'CONNECTED' ? false : fallbackMs;
+}
+
+function formatPrintDocumentName(documentType?: string, printerRole?: string | null): string {
+  switch (documentType?.toLowerCase()) {
+    case 'provisional':
+      return 'phiếu tạm tính';
+    case 'invoice':
+      return 'hóa đơn';
+    case 'debt_payment':
+      return 'phiếu thu nợ';
+    case 'revenue_report':
+      return 'báo cáo doanh thu';
+    case 'product_report':
+      return 'báo cáo mặt hàng';
+    case 'kitchen':
+      return 'phiếu in bếp';
+    case 'bar':
+      return 'phiếu in pha chế';
+    default:
+      if (printerRole === 'kitchen') return 'phiếu in bếp';
+      if (printerRole === 'bar') return 'phiếu in pha chế';
+      return 'tài liệu';
+  }
+}
+
+const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
+const STABLE_CONNECTION_MS = 10_000;
+
+function logRealtime(
+  level: 'info' | 'warn',
+  event: string,
+  details: Record<string, string | number | boolean | null>,
+) {
+  if (!import.meta.env.DEV) return;
+  console[level]('[POS realtime]', { event, ...details });
+}
+
+export class PosRealtimeClient {
+  private socket: WebSocket | null = null;
+  private intentionalClose = true;
+  private connectionGeneration = 0;
+  private expectedCloseGeneration: number | null = null;
+  private reconnectAttempt = 0;
+  private reconnectTimer: number | null = null;
+  private reauthTimer: number | null = null;
+  private pingTimer: number | null = null;
+  private stableConnectionTimer: number | null = null;
+  private invalidationTimer: number | null = null;
+  private readonly pendingTopics = new Set<string>();
+  private readonly pendingOrderIds = new Set<string>();
+  private syncing = false;
+  private eventQueue: Promise<void> = Promise.resolve();
+  private bufferedEvents: RealtimeEventV1[] = [];
+  private readonly seenEventIds = new Set<string>();
+  private cursor: number | null;
+
+  private serverTimeOffset = 0;
+
+  constructor(
+    private readonly storeId: string,
+    private readonly queryClient: QueryClient,
+    private readonly onStatus: (status: RealtimeConnectionStatus) => void,
+    private readonly onServerTime: (offsetMs: number) => void,
+    private readonly onEvents?: (events: RealtimeEventV1[]) => void,
+    private readonly onPushPromptRequested?: () => void,
+    private readonly onStaffPresence?: (
+      userId: string,
+      isOnline: boolean,
+      lastSeenAt: number,
+    ) => void,
+    private readonly onStaffPresenceBatch?: (onlineUserIds: string[]) => void,
+  ) {
+    const stored = sessionStorage.getItem(this.cursorKey);
+    const parsed = stored === null ? null : Number(stored);
+    this.cursor = parsed !== null && Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+  }
+
+  private get cursorKey() {
+    return `propos:realtime:${this.storeId}:cursor`;
+  }
+
+  start() {
+    if (!this.intentionalClose) return;
+    this.intentionalClose = false;
+    this.connect(false);
+  }
+
+  stop(status: RealtimeConnectionStatus = 'DISABLED') {
+    this.intentionalClose = true;
+    this.expectedCloseGeneration = null;
+    this.connectionGeneration += 1;
+    this.clearTimers();
+    const socket = this.socket;
+    this.socket = null;
+    if (socket?.readyState === WebSocket.OPEN || socket?.readyState === WebSocket.CONNECTING) {
+      socket.close(1000, 'Realtime client stopped');
+    }
+    this.onStatus(status);
+  }
+
+  private clearTimers() {
+    if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
+    if (this.reauthTimer !== null) window.clearTimeout(this.reauthTimer);
+    if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
+    if (this.stableConnectionTimer !== null) window.clearTimeout(this.stableConnectionTimer);
+    if (this.invalidationTimer !== null) window.clearTimeout(this.invalidationTimer);
+    this.reconnectTimer = null;
+    this.reauthTimer = null;
+    this.pingTimer = null;
+    this.stableConnectionTimer = null;
+    this.invalidationTimer = null;
+  }
+
+  private clearConnectionTimers() {
+    if (this.reauthTimer !== null) window.clearTimeout(this.reauthTimer);
+    if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
+    if (this.stableConnectionTimer !== null) window.clearTimeout(this.stableConnectionTimer);
+    this.reauthTimer = null;
+    this.pingTimer = null;
+    this.stableConnectionTimer = null;
+  }
+
+  private clearReconnectTimer() {
+    if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+  }
+
+  private isCurrentConnection(socket: WebSocket, generation: number) {
+    return this.socket === socket && this.connectionGeneration === generation;
+  }
+
+  private connect(reconnecting: boolean) {
+    if (this.intentionalClose) return;
+    if (
+      this.socket?.readyState === WebSocket.OPEN ||
+      this.socket?.readyState === WebSocket.CONNECTING
+    ) {
+      return;
+    }
+    this.clearReconnectTimer();
+    this.clearConnectionTimers();
+    this.onStatus(reconnecting ? 'RECONNECTING' : 'CONNECTING');
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const url = new URL('/api/v1/pos/realtime/stream', window.location.origin);
+    url.protocol = protocol;
+    url.searchParams.set('clientVersion', 'web-v1');
+    if (this.cursor !== null) url.searchParams.set('after', String(this.cursor));
+    if (import.meta.env.DEV) console.log('[realtime] connect', url.toString());
+    const socket = new WebSocket(url, REALTIME_SUBPROTOCOL);
+    const generation = ++this.connectionGeneration;
+    this.socket = socket;
+
+    socket.addEventListener('open', () => {
+      if (!this.isCurrentConnection(socket, generation) || this.intentionalClose) return;
+      if (import.meta.env.DEV) console.log('[realtime] open');
+    });
+
+    socket.addEventListener('message', (message) => {
+      if (!this.isCurrentConnection(socket, generation) || this.intentionalClose) return;
+      if (typeof message.data !== 'string') return;
+      let frame: RealtimeServerFrame | { type: 'pong' };
+      try {
+        frame = JSON.parse(message.data) as RealtimeServerFrame | { type: 'pong' };
+      } catch {
+        return;
+      }
+      if (frame.type === 'ready') {
+        if (frame.schemaVersion !== REALTIME_SCHEMA_VERSION) {
+          socket.close(4406, 'Realtime schema mismatch');
+          return;
+        }
+        this.serverTimeOffset = frame.serverNowMs - Date.now();
+        this.onServerTime(this.serverTimeOffset);
+        if (frame.onlineUserIds) {
+          this.applyOnlineUsers(frame.onlineUserIds);
+          this.onStaffPresenceBatch?.(frame.onlineUserIds);
+        }
+        const reconnectIn = Math.max(1_000, frame.reauthAtMs - Date.now() - 5_000);
+        this.reauthTimer = window.setTimeout(() => {
+          if (!this.isCurrentConnection(socket, generation) || this.intentionalClose) return;
+          this.expectedCloseGeneration = generation;
+          socket.close(1000, 'Realtime reauthentication');
+        }, reconnectIn);
+        this.pingTimer = window.setInterval(() => {
+          if (
+            this.isCurrentConnection(socket, generation) &&
+            socket.readyState === WebSocket.OPEN
+          ) {
+            socket.send('{"type":"ping"}');
+          }
+        }, 25_000);
+        void this.synchronize(frame.sync);
+        return;
+      }
+      if (frame.type === 'events') this.enqueueEvents(frame.events, socket);
+      if (frame.type === 'staff_presence') {
+        this.applyStaffPresence(frame.userId, frame.isOnline, frame.lastSeenAt);
+        this.onStaffPresence?.(frame.userId, frame.isOnline, frame.lastSeenAt);
+      }
+      if (frame.type === 'device_push_prompt') {
+        window.dispatchEvent(new CustomEvent('propos:request-push-prompt', { detail: frame }));
+        this.onPushPromptRequested?.();
+      }
+    });
+
+    socket.addEventListener('close', (event) => {
+      if (import.meta.env.DEV) {
+        console.log('[realtime] close', {
+          code: event.code,
+          reason: event.reason,
+          wasClean: event.wasClean,
+        });
+      }
+      if (!this.isCurrentConnection(socket, generation)) return;
+      this.socket = null;
+      this.clearConnectionTimers();
+      if (this.intentionalClose) return;
+      if (this.expectedCloseGeneration === generation) {
+        this.expectedCloseGeneration = null;
+        this.connect(true);
+        return;
+      }
+      logRealtime('warn', 'connection_closed', {
+        code: event.code,
+        clean: event.wasClean,
+        reconnectAttempt: this.reconnectAttempt + 1,
+      });
+      this.scheduleReconnect();
+    });
+    socket.addEventListener('error', (event) => {
+      if (import.meta.env.DEV) console.error('[realtime] error', event);
+      if (!this.isCurrentConnection(socket, generation) || this.intentionalClose) return;
+      socket.close();
+    });
+  }
+
+  private enqueueEvents(events: RealtimeEventV1[], socket: WebSocket) {
+    this.onEvents?.(events);
+    this.eventQueue = this.eventQueue
+      .then(() => this.receiveEvents(events))
+      .catch(() => {
+        if (this.socket === socket) socket.close(1012, 'Realtime event processing failed');
+      });
+  }
+
+  receiveBroadcastEvents(events: RealtimeEventV1[]) {
+    this.eventQueue = this.eventQueue.then(() => this.receiveEvents(events)).catch(() => undefined);
+  }
+
+  applyStaffPresence(userId: string, isOnline: boolean, lastSeenAt: number) {
+    const resolvedLastSeenAt = lastSeenAt || Date.now();
+    this.queryClient.setQueriesData<
+      Array<{ id: string; isOnline?: boolean; lastSeenAt?: number | null }>
+    >({ queryKey: ['staff-employees-list'] }, (old) => {
+      if (!old) return old;
+      return old.map((emp) =>
+        emp.id === userId ? { ...emp, isOnline, lastSeenAt: resolvedLastSeenAt } : emp,
+      );
+    });
+    window.dispatchEvent(
+      new CustomEvent('propos:staff-presence', {
+        detail: { userId, isOnline, lastSeenAt: resolvedLastSeenAt },
+      }),
+    );
+  }
+
+  applyOnlineUsers(onlineUserIds: string[]) {
+    const onlineSet = new Set(onlineUserIds);
+    this.queryClient.setQueriesData<
+      Array<{ id: string; isOnline?: boolean; lastSeenAt?: number | null }>
+    >({ queryKey: ['staff-employees-list'] }, (old) => {
+      if (!old) return old;
+      return old.map((emp) => ({
+        ...emp,
+        isOnline: onlineSet.has(emp.id),
+        lastSeenAt: onlineSet.has(emp.id) ? Date.now() : (emp.lastSeenAt ?? null),
+      }));
+    });
+    window.dispatchEvent(
+      new CustomEvent('propos:staff-presence-batch', {
+        detail: { onlineUserIds },
+      }),
+    );
+  }
+
+  private scheduleReconnect() {
+    if (this.intentionalClose || this.reconnectTimer !== null) return;
+    this.onStatus('RECONNECTING');
+    const base = BACKOFF_MS[Math.min(this.reconnectAttempt, BACKOFF_MS.length - 1)]!;
+    const delay = Math.round(base * (0.8 + Math.random() * 0.4));
+    this.reconnectAttempt += 1;
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect(true);
+    }, delay);
+  }
+
+  private async receiveEvents(events: RealtimeEventV1[]) {
+    if (this.syncing) {
+      this.bufferedEvents.push(...events);
+      return;
+    }
+    const sorted = events.toSorted((a, b) => a.sequence - b.sequence);
+    const processAt = async (index: number): Promise<void> => {
+      const event = sorted[index];
+      if (!event) return;
+      if (
+        this.seenEventIds.has(event.eventId) ||
+        (this.cursor !== null && event.sequence <= this.cursor)
+      ) {
+        return processAt(index + 1);
+      }
+      if (this.cursor !== null && event.sequence > this.cursor + 1) {
+        this.bufferedEvents.push(event);
+        await this.synchronize();
+        return;
+      }
+      this.routeEvent(event, true);
+      this.advanceCursor(event.sequence, event.eventId);
+      return processAt(index + 1);
+    };
+    await processAt(0);
+  }
+
+  private async synchronize(initialResponse?: RealtimeSyncResponse) {
+    if (this.syncing || this.intentionalClose) return;
+    this.syncing = true;
+    try {
+      const response =
+        initialResponse ??
+        (await apiRequest<RealtimeSyncResponse>(
+          `/api/v1/pos/realtime/sync${this.cursor === null ? '' : `?after=${this.cursor}`}`,
+        ));
+      this.serverTimeOffset = response.serverNowMs - Date.now();
+      this.onServerTime(this.serverTimeOffset);
+      if (response.mode === 'FULL_SYNC') {
+        logRealtime('info', 'full_sync', {
+          reason: response.reason,
+          cursor: response.cursor,
+        });
+        await this.fullSync();
+        this.setCursor(response.cursor);
+      } else {
+        logRealtime('info', 'replay', {
+          fromSequence: response.fromSequence,
+          toSequence: response.toSequence,
+          events: response.events.length,
+        });
+        await this.receiveReplay(response.events);
+        this.setCursor(response.toSequence);
+      }
+      this.onStatus('CONNECTED');
+      if (this.stableConnectionTimer !== null) {
+        window.clearTimeout(this.stableConnectionTimer);
+      }
+      this.stableConnectionTimer = window.setTimeout(() => {
+        this.stableConnectionTimer = null;
+        this.reconnectAttempt = 0;
+      }, STABLE_CONNECTION_MS);
+    } catch {
+      this.socket?.close(1012, 'Realtime sync failed');
+      return;
+    } finally {
+      this.syncing = false;
+    }
+
+    const buffered = this.bufferedEvents;
+    this.bufferedEvents = [];
+    if (buffered.length > 0) await this.receiveEvents(buffered);
+  }
+
+  private async receiveReplay(events: RealtimeEventV1[]) {
+    const processAt = async (index: number): Promise<void> => {
+      const event = events[index];
+      if (!event) return;
+      if (this.seenEventIds.has(event.eventId)) return processAt(index + 1);
+      const isRecent = Date.now() + this.serverTimeOffset - event.occurredAtMs < 20_000;
+      this.routeEvent(event, isRecent);
+      this.advanceCursor(event.sequence, event.eventId);
+      return processAt(index + 1);
+    };
+    await processAt(0);
+  }
+
+  private isOwnMutation(event: RealtimeEventV1) {
+    if (!event.clientMutationId) return false;
+    try {
+      const recent = JSON.parse(
+        sessionStorage.getItem('propos:recent-mutations') ?? '[]',
+      ) as Array<{
+        id: string;
+        at: number;
+      }>;
+      const now = Date.now();
+      return recent.some(
+        (item) =>
+          now - item.at < 60_000 &&
+          (event.clientMutationId === item.id || event.clientMutationId!.startsWith(`${item.id}:`)),
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private routeEvent(event: RealtimeEventV1, isLive: boolean) {
+    if (
+      isLive &&
+      event.type === 'pos.print_job.updated' &&
+      event.data.reason === 'PRINT_JOB_STARTED'
+    ) {
+      recordPwaPrintTcpStart(event.data.printJobId, event.eventId);
+    }
+    if (this.isOwnMutation(event)) return;
+    const overviewDeltaApplied = this.applyOverviewDelta(event);
+    for (const topic of event.topics) {
+      if (overviewDeltaApplied && (topic === 'pos.orders' || topic === 'pos.tables')) continue;
+      this.pendingTopics.add(topic);
+    }
+    if (event.topics.includes(`pos.order:${event.aggregate.id}`)) {
+      this.pendingOrderIds.add(event.aggregate.id);
+    }
+    if (isLive && event.type === 'pos.order.closed' && event.data.reason === 'CHECKOUT_COMPLETED') {
+      playPosSound('PAYMENT_SUCCESS', { dedupeKey: `payment:${event.aggregate.id}` });
+    }
+    if (isLive && event.type === 'pos.print_job.updated') {
+      const docName = formatPrintDocumentName(event.data.documentType, event.data.printerRole);
+      if (event.data.reason === 'PRINT_JOB_COMPLETED') {
+        toast.success(`🖨️ In thành công ${docName}`);
+        playPosSound('NOTIFICATION_CHIME', { dedupeKey: `print_job:${event.eventId}` });
+      } else if (event.data.reason === 'PRINT_JOB_FAILED') {
+        const errorMsg = event.data.failureMessage || 'Lỗi máy in hoặc không thể kết nối';
+        toast.error(`❌ In ${docName} thất bại: ${errorMsg}`);
+        playPosSound('NOTIFICATION_CHIME', { dedupeKey: `print_job:${event.eventId}` });
+      } else if (event.data.reason === 'PRINT_JOB_UNCERTAIN') {
+        const warnMsg = event.data.failureMessage || 'Mất kết nối máy in trong quá trình in';
+        toast.warning(`⚠️ Không thể xác nhận in ${docName}: ${warnMsg}`);
+        playPosSound('NOTIFICATION_CHIME', { dedupeKey: `print_job:${event.eventId}` });
+      }
+    }
+    this.scheduleInvalidationFlush();
+  }
+
+  private applyOverviewDelta(event: RealtimeEventV1) {
+    const delta = event.data.overviewDelta;
+    if (!delta) return false;
+    const current = this.queryClient.getQueryData<PosOverviewSnapshot>(['pos-overview']);
+    const merged = mergePosOverviewDelta(current, delta);
+    if (!merged.complete || !merged.snapshot) return false;
+    this.queryClient.setQueryData(['pos-overview'], merged.snapshot);
+    this.queryClient.setQueryData<PosOverviewTable[]>(['pos-tables'], merged.snapshot.tables);
+    this.queryClient.setQueryData<PosOverviewOrder[]>(['pos-orders-list'], merged.snapshot.orders);
+    return true;
+  }
+
+  private scheduleInvalidationFlush() {
+    if (this.invalidationTimer !== null) return;
+    this.invalidationTimer = window.setTimeout(() => {
+      this.invalidationTimer = null;
+      const topics = new Set(this.pendingTopics);
+      const orderIds = [...this.pendingOrderIds];
+      this.pendingTopics.clear();
+      this.pendingOrderIds.clear();
+      const invalidations: Array<Promise<unknown>> = [];
+      if (topics.has('pos.print_jobs')) {
+        invalidations.push(
+          this.queryClient.invalidateQueries({
+            queryKey: ['pos-print-jobs'],
+            refetchType: 'active',
+          }),
+        );
+      }
+      if (topics.has('pos.print_config')) {
+        invalidations.push(
+          this.queryClient.invalidateQueries({
+            queryKey: ['pos-print-settings'],
+            refetchType: 'active',
+          }),
+          this.queryClient.invalidateQueries({
+            queryKey: ['pos-print-bootstrap'],
+            refetchType: 'active',
+          }),
+        );
+      }
+      if (topics.has('pos.tables') || topics.has('pos.orders')) {
+        invalidations.push(
+          this.queryClient.invalidateQueries({ queryKey: ['pos-overview'], refetchType: 'active' }),
+          this.queryClient.invalidateQueries({ queryKey: ['pos-tables'], refetchType: 'active' }),
+        );
+      }
+      if (
+        topics.has('guest.orders') ||
+        topics.has('guest.services') ||
+        topics.has('guest.table-open-requests')
+      ) {
+        invalidations.push(
+          this.queryClient.invalidateQueries({
+            queryKey: ['pos-notification-summary'],
+            refetchType: 'active',
+          }),
+        );
+      }
+      if (topics.has('guest.orders')) {
+        invalidations.push(
+          this.queryClient.invalidateQueries({
+            queryKey: ['pos-staff-all-qr-orders'],
+            refetchType: 'active',
+          }),
+        );
+      }
+      if (
+        topics.has('pos.orders') ||
+        topics.has('guest.orders') ||
+        topics.has('guest.services') ||
+        topics.has('guest.table-open-requests')
+      ) {
+        invalidations.push(
+          this.queryClient.invalidateQueries({
+            queryKey: ['staff-notification-audit'],
+            refetchType: 'active',
+          }),
+        );
+      }
+      for (const orderId of orderIds) {
+        invalidations.push(
+          this.queryClient.invalidateQueries({
+            queryKey: ['pos-order-quote', orderId],
+            refetchType: 'active',
+          }),
+          this.queryClient.invalidateQueries({
+            queryKey: ['pos-order-detail', orderId],
+            refetchType: 'active',
+          }),
+        );
+      }
+      void Promise.all(invalidations);
+    }, 75);
+  }
+
+  private fullSync() {
+    return this.queryClient.invalidateQueries({
+      predicate: (query) => {
+        // Do not immediately invalidate fresh queries that were loaded within the last 10s on initial mount
+        if (Date.now() - query.state.dataUpdatedAt < 10_000) {
+          return false;
+        }
+        const root = query.queryKey[0];
+        return (
+          root === 'pos-tables' ||
+          root === 'pos-overview' ||
+          root === 'pos-notification-summary' ||
+          root === 'pos-staff-all-qr-orders' ||
+          root === 'pos-order-quote' ||
+          root === 'pos-order-detail' ||
+          root === 'pos-print-settings' ||
+          root === 'pos-print-bootstrap' ||
+          root === 'guest-order-requests' ||
+          root === 'service-requests' ||
+          root === 'table-open-requests' ||
+          root === 'staff-notification-audit'
+        );
+      },
+      refetchType: 'active',
+    });
+  }
+
+  private setCursor(sequence: number) {
+    this.cursor = sequence;
+    sessionStorage.setItem(this.cursorKey, String(sequence));
+  }
+
+  private advanceCursor(sequence: number, eventId: string) {
+    this.seenEventIds.add(eventId);
+    if (this.seenEventIds.size > 1_000) {
+      const oldest = this.seenEventIds.values().next().value as string | undefined;
+      if (oldest) this.seenEventIds.delete(oldest);
+    }
+    this.setCursor(sequence);
+  }
+}

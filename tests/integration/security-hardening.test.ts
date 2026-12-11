@@ -193,6 +193,24 @@ describe('PRO-010A API security and tenant boundaries', () => {
     ).orderId;
   });
 
+  it('rejects the next protected request immediately after a store is locked', async () => {
+    const lockedStore = await new PlatformService(env).createStore({
+      name: `Locked request store ${crypto.randomUUID()}`,
+      ownerDisplayName: 'Locked Store Owner',
+      ownerEmail: `locked.${crypto.randomUUID()}@example.com`,
+    });
+    const identity = await ownerIdentity(lockedStore.storeId, lockedStore.ownerUserId);
+    await env.DB.prepare("UPDATE stores SET status = 'LOCKED' WHERE id = ?")
+      .bind(lockedStore.storeId)
+      .run();
+
+    const response = await SELF.fetch(`${ORIGIN}/api/v1/owner/store/settings`, {
+      headers: ownerHeaders(identity),
+    });
+    expect(response.status).toBe(403);
+    expect(await errorCode(response)).toBe('STORE_LOCKED');
+  });
+
   it('revokes the current device only when actor and device belong to the same store', async () => {
     const sameStore = await SELF.fetch(`${ORIGIN}/api/v1/devices/current/revoke`, {
       method: 'POST',
@@ -303,8 +321,8 @@ describe('PRO-010A API security and tenant boundaries', () => {
 
     const deniedDiscountResponses = await Promise.all(
       [
-        { type: 'FIXED', value: 10_000 },
-        { type: 'PERCENT', value: 10 },
+        { type: 'FIXED', value: 10_000, reason: 'Kiểm tra quyền' },
+        { type: 'PERCENT', value: 10, reason: 'Kiểm tra quyền' },
       ].map((discount) =>
         SELF.fetch(`${ORIGIN}/api/v1/pos/orders/${orderId}/items`, {
           method: 'POST',
@@ -332,7 +350,7 @@ describe('PRO-010A API security and tenant boundaries', () => {
       .first<{ roleId: string }>();
     await env.DB.prepare(
       `INSERT INTO role_permissions (store_id, role_id, permission_key, created_at)
-       VALUES (?, ?, 'discount.apply', ?)`,
+       VALUES (?, ?, 'discount.item', ?)`,
     )
       .bind(storeA.storeId, role!.roleId, Date.now())
       .run();
@@ -344,10 +362,33 @@ describe('PRO-010A API security and tenant boundaries', () => {
         variantId,
         quantityMilli: 1000,
         expectedOrderVersion: 2,
-        discount: { type: 'FIXED', value: 10_000 },
+        discount: { type: 'FIXED', value: 10_000, reason: 'Khách quen' },
       }),
     });
     expect(allowed.status).toBe(201);
+    const serverTiming = allowed.headers.get('Server-Timing') ?? '';
+    expect(serverTiming).toMatch(/(?:^|,\s*)auth;dur=/u);
+    expect(serverTiming).not.toMatch(/(?:^|,\s*)(?:store|permission);dur=/u);
+
+    await env.DB.prepare(
+      `DELETE FROM role_permissions
+       WHERE store_id = ? AND role_id = ? AND permission_key = 'discount.item'`,
+    )
+      .bind(storeA.storeId, role!.roleId)
+      .run();
+    const deniedAfterRevocation = await SELF.fetch(`${ORIGIN}/api/v1/pos/orders/${orderId}/items`, {
+      method: 'POST',
+      headers: { ...employeeHeaders, 'Idempotency-Key': 'employee-discount-revoked' },
+      body: JSON.stringify({
+        productId,
+        variantId,
+        quantityMilli: 1000,
+        expectedOrderVersion: 3,
+        discount: { type: 'FIXED', value: 10_000, reason: 'Quyền đã thu hồi' },
+      }),
+    });
+    expect(deniedAfterRevocation.status).toBe(403);
+    expect(await errorCode(deniedAfterRevocation)).toBe('PERMISSION_DENIED');
 
     const ownerAdd = await SELF.fetch(`${ORIGIN}/api/v1/pos/orders/${orderId}/items`, {
       method: 'POST',
@@ -357,10 +398,105 @@ describe('PRO-010A API security and tenant boundaries', () => {
         variantId,
         quantityMilli: 1000,
         expectedOrderVersion: 3,
-        discount: { type: 'PERCENT', value: 10 },
+        discount: { type: 'PERCENT', value: 10, reason: 'Ưu đãi chủ quán' },
       }),
     });
     expect(ownerAdd.status).toBe(201);
+  });
+
+  it('enforces report.revenue on the revenue report API', async () => {
+    const headers = {
+      Origin: ORIGIN,
+      Cookie: `__Host-propos-session=${employeeSession}; __Host-propos-device=${deviceA.rawSecret}`,
+    };
+    const denied = await SELF.fetch(
+      `${ORIGIN}/api/v1/owner/analytics/reports/revenue?timeRange=today`,
+      { headers },
+    );
+    expect(denied.status).toBe(403);
+    expect(await errorCode(denied)).toBe('PERMISSION_DENIED');
+
+    const role = await env.DB.prepare(
+      'SELECT role_id AS roleId FROM store_memberships WHERE store_id = ? AND user_id = ?',
+    )
+      .bind(storeA.storeId, employeeId)
+      .first<{ roleId: string }>();
+    await env.DB.prepare(
+      `INSERT INTO role_permissions (store_id, role_id, permission_key, created_at)
+       VALUES (?, ?, 'report.revenue', ?), (?, ?, 'report.revenue.print', ?)`,
+    )
+      .bind(storeA.storeId, role!.roleId, Date.now(), storeA.storeId, role!.roleId, Date.now())
+      .run();
+
+    const allowed = await SELF.fetch(
+      `${ORIGIN}/api/v1/owner/analytics/reports/revenue?timeRange=today`,
+      { headers },
+    );
+    expect(allowed.status).toBe(200);
+    const payload = (await allowed.json()) as {
+      data: {
+        summary: { netRevenue: number };
+        paymentMethods: unknown[];
+        orderTypes: unknown[];
+        staffRevenue: unknown[];
+        staffOptions: unknown[];
+        cancellations: unknown[];
+      };
+    };
+    expect(payload.data.summary.netRevenue).toBeGreaterThanOrEqual(0);
+    expect(payload.data).toMatchObject({
+      paymentMethods: [],
+      orderTypes: [],
+      staffRevenue: [],
+      staffOptions: [],
+      cancellations: [],
+    });
+    const paymentDenied = await SELF.fetch(
+      `${ORIGIN}/api/v1/owner/analytics/reports/revenue?reportType=PAYMENT_METHOD&timeRange=today`,
+      { headers },
+    );
+    expect(paymentDenied.status).toBe(403);
+    expect(await errorCode(paymentDenied)).toBe('PERMISSION_DENIED');
+
+    const printIdempotencyKey = `security-revenue-report:${crypto.randomUUID()}`;
+    const queued = await SELF.fetch(`${ORIGIN}/api/v1/owner/analytics/reports/revenue/print`, {
+      method: 'POST',
+      headers: {
+        ...headers,
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': employeeCsrf,
+        'Idempotency-Key': printIdempotencyKey,
+      },
+      body: JSON.stringify({
+        timeRange: 'today',
+        hourMode: 'all',
+        fromHour: 0,
+        fromMinute: 0,
+        toHour: 0,
+        toMinute: 0,
+        idempotencyKey: printIdempotencyKey,
+      }),
+    });
+    expect(queued.status).toBe(201);
+    const queuedPayload = (await queued.json()) as { data: { jobId: string } };
+    expect(queuedPayload.data.jobId).toEqual(expect.any(String));
+
+    const bypass = await SELF.fetch(`${ORIGIN}/api/v1/pos/print-jobs`, {
+      method: 'POST',
+      headers: {
+        ...headers,
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': employeeCsrf,
+        'Idempotency-Key': `direct-revenue-report:${crypto.randomUUID()}`,
+      },
+      body: JSON.stringify({
+        documentType: 'revenue_report',
+        documentId: 'not-a-public-print-document',
+        printerRole: 'receipt',
+        idempotencyKey: `direct-revenue-report:${crypto.randomUUID()}`,
+      }),
+    });
+    expect(bypass.status).toBe(422);
   });
 
   it('rejects cross-store catalog, bank QR and table references without fake 201 responses', async () => {
@@ -472,6 +608,54 @@ describe('PRO-010A API security and tenant boundaries', () => {
       wardCode: 12345,
       wardName: 'Phường Hải Châu',
     });
+  });
+
+  it('keeps bank account mutations tenant-local', async () => {
+    const created = await SELF.fetch(`${ORIGIN}/api/v1/owner/store/bank-accounts`, {
+      method: 'POST',
+      headers: ownerHeaders(storeA),
+      body: JSON.stringify({
+        bankBin: '970422',
+        bankCode: 'MB',
+        bankName: 'Ngân hàng TMCP Quân đội',
+        accountNumber: '999999999',
+        accountName: 'STORE A',
+        isDefault: true,
+      }),
+    });
+    expect(created.status).toBe(201);
+    const bankAccountId = ((await created.json()) as { data: { bankAccount: { id: string } } }).data
+      .bankAccount.id;
+
+    const crossStoreUpdate = await SELF.fetch(
+      `${ORIGIN}/api/v1/owner/store/bank-accounts/${bankAccountId}`,
+      {
+        method: 'PATCH',
+        headers: ownerHeaders(storeB),
+        body: JSON.stringify({
+          bankBin: '970436',
+          bankCode: 'VCB',
+          bankName: 'Ngân hàng TMCP Ngoại thương Việt Nam',
+          accountNumber: '111111111',
+          accountName: 'STORE B',
+          isDefault: true,
+        }),
+      },
+    );
+    expect(crossStoreUpdate.status).toBe(404);
+    expect(await errorCode(crossStoreUpdate)).toBe('BANK_ACCOUNT_NOT_FOUND');
+
+    const crossStoreDelete = await SELF.fetch(
+      `${ORIGIN}/api/v1/owner/store/bank-accounts/${bankAccountId}`,
+      { method: 'DELETE', headers: ownerHeaders(storeB) },
+    );
+    expect(crossStoreDelete.status).toBe(404);
+    const account = await env.DB.prepare(
+      `SELECT status FROM store_bank_accounts WHERE store_id = ? AND id = ?`,
+    )
+      .bind(storeA.storeId, bankAccountId)
+      .first<{ status: string }>();
+    expect(account?.status).toBe('ACTIVE');
   });
 
   it('protects Owners from staff status API and enforces one-user-one-store', async () => {

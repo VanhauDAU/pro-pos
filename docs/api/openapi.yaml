@@ -57,6 +57,13 @@ paths:
   /platform/stores:
     get: { summary: List stores, responses: { '200': { description: Store list } } }
     post: { summary: Create store and Owner, responses: { '201': { description: Created } } }
+  /platform/stores/{storeId}:
+    get: { summary: Get store details, responses: { '200': { description: Store details } } }
+    delete:
+      {
+        summary: Delete store and all its data completely,
+        responses: { '200': { description: Store deleted } },
+      }
   /owner/staff:
     get: { summary: List employees, responses: { '200': { description: Employee list } } }
     post:
@@ -244,6 +251,19 @@ paths:
       responses:
         '200': { description: Table/room removed }
         '409': { description: Occupied table/room cannot be removed }
+  /owner/catalog/tables/{tableId}/pricing:
+    patch:
+      summary: Assign an active time product and its pricing to an available table
+      responses:
+        '200': { description: Table pricing updated }
+        '409': { description: Occupied table cannot change pricing }
+        '422': { description: Time product has no pricing configuration }
+  /owner/catalog/area-layouts/area-order:
+    put:
+      summary: Persist the display order of every active area in the store
+      responses:
+        '200': { description: Area display order updated }
+        '422': { description: List is incomplete, duplicated or belongs to another store }
   /owner/catalog/area-layouts/{areaId}/table-order:
     put:
       summary: Persist the display order of every active table/room in an area
@@ -310,6 +330,64 @@ paths:
         '403': { description: Cross-store device cookie rejected without tenant disclosure }
   /pos/tables:
     get: { summary: List POS tables, responses: { '200': { description: Table list } } }
+  /owner/qr-order/settings:
+    get:
+      summary: Get Owner QR Order location, cooldown, schedule and effective availability settings
+      responses: { '200': { description: QR Order settings } }
+    put:
+      summary: Replace Owner QR Order location, cooldown and weekly sales schedule settings
+      responses:
+        '200': { description: QR Order settings updated }
+        '422': { description: Invalid location, cooldown or overlapping sales windows }
+  /owner/qr-order/sales-status:
+    patch:
+      summary: Pause or resume QR opening and ordering manually
+      responses: { '200': { description: Effective QR sales availability updated } }
+  /owner/qr-order/tables:
+    get:
+      summary: List tables with QR Order status and fixed QR path metadata
+      responses: { '200': { description: QR table list } }
+  /owner/qr-order/tables/bulk:
+    patch:
+      summary: Enable or disable QR Order for selected non-occupied tables
+      responses:
+        '200': { description: QR table states updated }
+        '409': { description: At least one selected table is occupied }
+  /owner/qr-order/tables/{tableId}:
+    patch:
+      summary: Enable or disable QR Order for one table without rotating its fixed token
+      responses:
+        '200': { description: QR table state updated }
+        '409': { description: Occupied table cannot be disabled }
+  /owner/qr-order/tables/{tableId}/qr-code:
+    get:
+      summary: Get or initialize the table fixed QR code
+      responses: { '200': { description: Fixed QR path } }
+  /owner/qr-order/menu:
+    get:
+      summary: List fixed-price active products eligible for QR ordering, including their Owner visibility state
+      responses: { '200': { description: Read-only QR menu } }
+  /owner/qr-order/menu/products/{productId}:
+    patch:
+      summary: Show or hide one eligible product in the guest QR menu
+      responses:
+        '200': { description: QR menu visibility updated }
+        '404': { description: Product is not eligible in the current store }
+  /owner/qr-order/menu/variants/{variantId}:
+    patch:
+      summary: Show or hide one eligible price variant in the guest QR menu
+      responses:
+        '200': { description: QR menu price-variant visibility updated }
+        '404': { description: Price variant is not eligible in the current store }
+  /owner/qr-order/quick-reasons:
+    get:
+      summary: List ordered Owner-configurable quick staff-call reasons
+      responses: { '200': { description: Quick reasons } }
+    put:
+      summary: Replace up to twenty quick staff-call reasons
+      responses:
+        '200': { description: Quick reasons updated }
+        '422': { description: Invalid or duplicate reasons }
   /pos/tables/open:
     post:
       {

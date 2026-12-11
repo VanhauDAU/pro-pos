@@ -12,6 +12,7 @@ import type { OrderCallBatchDto, OrderCallBatchPageDto } from '@contracts/pos';
 import type { OrderClosureSnapshot } from '@contracts/pos';
 import type { PosOverviewDelta, PosOverviewOrder } from '@contracts/pos';
 import type { PosPromotionOption } from '@contracts/promotion';
+import { isChristmasSeason } from '@contracts/pos-theme';
 import type { BankAccountDto } from '@contracts/store';
 import { calculateTimePrice } from '@domain/pricing/engine';
 import { AppError } from '@server/lib/app-error';
@@ -2159,7 +2160,7 @@ export class PosService {
       }
     >();
     for (const row of result.results) {
-      const product = products.get(row.productId) ?? {
+      const product: NonNullable<ReturnType<typeof products.get>> = products.get(row.productId) ?? {
         productId: row.productId,
         productName: row.productName,
         productType: row.productType,
@@ -2242,6 +2243,12 @@ export class PosService {
     } = context;
     return {
       ...staffContext,
+      posTheme:
+        staffContext.posTheme === 'christmas' &&
+        (staffContext.posThemeExpiresAt ?? 0) > Date.now() &&
+        isChristmasSeason(Date.now())
+          ? ('christmas' as const)
+          : ('default' as const),
       permissions: [...permissionKeys],
       capabilities: {
         posRealtime: posRealtimeEnabled === 1,

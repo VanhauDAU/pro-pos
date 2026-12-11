@@ -390,7 +390,11 @@ describe('Staff Broadcast Repository & Workflow', () => {
     await repository.markResponded(storeId, broadcastId, employee1Id, 'ack', 'Đã rõ', now + 200);
 
     // After responding, staff should no longer see it as active
-    const activeStaffAfter = await repository.getActiveBroadcastForStaff(storeId, employee1Id, now + 300);
+    const activeStaffAfter = await repository.getActiveBroadcastForStaff(
+      storeId,
+      employee1Id,
+      now + 300,
+    );
     expect(activeStaffAfter?.id).not.toBe(broadcastId);
   });
 
@@ -437,11 +441,19 @@ describe('Staff Broadcast Repository & Workflow', () => {
     expect(detail?.recipients.some((r) => r.userId === employee2Id)).toBe(false);
 
     // Emp 1 (matching role) receives active broadcast
-    const activeForEmp1 = await repository.getActiveBroadcastForStaff(storeId, employee1Id, now + 50);
+    const activeForEmp1 = await repository.getActiveBroadcastForStaff(
+      storeId,
+      employee1Id,
+      now + 50,
+    );
     expect(activeForEmp1?.id).toBe(broadcastId);
 
     // Emp 2 (non-matching role) does not receive active broadcast
-    const activeForEmp2 = await repository.getActiveBroadcastForStaff(storeId, employee2Id, now + 50);
+    const activeForEmp2 = await repository.getActiveBroadcastForStaff(
+      storeId,
+      employee2Id,
+      now + 50,
+    );
     expect(activeForEmp2?.id).not.toBe(broadcastId);
   });
 
@@ -538,4 +550,3 @@ describe('Staff Broadcast Repository & Workflow', () => {
     expect(persistedSettings).toEqual(putData);
   });
 });
-

@@ -125,7 +125,6 @@ export interface SaleCatalogRow {
   categoryId: string | null;
   categoryName: string | null;
   variantId: string;
-  displayCode: string;
   variantName: string;
   salePriceVnd: number | null;
   promptPrice: 0 | 1;
@@ -1145,6 +1144,7 @@ export class PosRepository {
         `SELECT s.id AS storeId, s.name AS storeName,
                 u.id AS employeeId, u.display_name AS employeeName,
                 ss.phone AS storePhone, ss.address AS storeAddress,
+                ss.pos_theme AS posTheme, ss.pos_theme_expires_at AS posThemeExpiresAt,
                 ss.bank_name AS bankName, ss.bank_account_number AS bankAccountNumber,
                 ss.bank_account_name AS bankAccountName,
                 COALESCE((
@@ -1178,6 +1178,8 @@ export class PosRepository {
         employeeName: string;
         storePhone: string | null;
         storeAddress: string | null;
+        posTheme: 'default' | 'christmas';
+        posThemeExpiresAt: number | null;
         bankName: string | null;
         bankAccountNumber: string | null;
         bankAccountName: string | null;

@@ -773,8 +773,12 @@ body,
 
 .staff-table-card--pressing {
   border-color: #0975f7 !important;
-  box-shadow: 0 0 0 2px rgba(9, 117, 247, 0.22), 0 8px 24px rgba(9, 117, 247, 0.16) !important;
-  transition: border-color 0.14s ease, box-shadow 0.14s ease !important;
+  box-shadow:
+    0 0 0 2px rgba(9, 117, 247, 0.22),
+    0 8px 24px rgba(9, 117, 247, 0.16) !important;
+  transition:
+    border-color 0.14s ease,
+    box-shadow 0.14s ease !important;
 }
 
 .staff-table-card__press-indicator {

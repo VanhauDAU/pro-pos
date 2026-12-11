@@ -3,7 +3,11 @@ import { z } from 'zod';
 export const broadcastPrioritySchema = z.enum(['NORMAL', 'IMPORTANT', 'URGENT']);
 export type BroadcastPriority = z.infer<typeof broadcastPrioritySchema>;
 
-export const broadcastDisplayModeSchema = z.enum(['MODAL_AND_TOAST', 'TOAST_ONLY', 'MODAL_BLOCKING']);
+export const broadcastDisplayModeSchema = z.enum([
+  'MODAL_AND_TOAST',
+  'TOAST_ONLY',
+  'MODAL_BLOCKING',
+]);
 export type BroadcastDisplayMode = z.infer<typeof broadcastDisplayModeSchema>;
 
 export const broadcastSoundModeSchema = z.enum(['DEFAULT', 'CHIME', 'ALARM', 'SILENT']);

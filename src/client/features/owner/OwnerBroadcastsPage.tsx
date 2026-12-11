@@ -104,7 +104,8 @@ const BROADCAST_TEMPLATES: BroadcastTemplate[] = [
     name: 'Họp giao ca',
     badge: 'Đầu ca',
     title: 'Thông báo: Họp giao ca đầu ngày',
-    message: 'Toàn bộ nhân viên có mặt tại quầy bar trước ca 10 phút để phân công vị trí và phổ biến mục tiêu hôm nay.',
+    message:
+      'Toàn bộ nhân viên có mặt tại quầy bar trước ca 10 phút để phân công vị trí và phổ biến mục tiêu hôm nay.',
     priority: 'IMPORTANT',
     displayMode: 'MODAL_AND_TOAST',
     soundMode: 'DEFAULT',
@@ -119,7 +120,8 @@ const BROADCAST_TEMPLATES: BroadcastTemplate[] = [
     name: 'Hết món / Đổi món',
     badge: 'Bếp / Bar',
     title: 'Thông báo ngưng nhận món',
-    message: 'Khu vực bếp tạm hết nguyên liệu cho món này. Thu ngân & phục vụ vui lòng tư vấn khách chuyển sang món khác.',
+    message:
+      'Khu vực bếp tạm hết nguyên liệu cho món này. Thu ngân & phục vụ vui lòng tư vấn khách chuyển sang món khác.',
     priority: 'NORMAL',
     displayMode: 'TOAST_ONLY',
     soundMode: 'CHIME',
@@ -134,7 +136,8 @@ const BROADCAST_TEMPLATES: BroadcastTemplate[] = [
     name: 'Khách VIP / Đặt bàn',
     badge: 'Phục vụ',
     title: 'Đón tiếp đoàn khách đặt trước',
-    message: 'Bàn VIP có đoàn khách 12 người dự kiến đến lúc 19:00. Phục vụ kiểm tra sắp xếp bàn ghế & chuẩn bị nước chào mừng chu đáo.',
+    message:
+      'Bàn VIP có đoàn khách 12 người dự kiến đến lúc 19:00. Phục vụ kiểm tra sắp xếp bàn ghế & chuẩn bị nước chào mừng chu đáo.',
     priority: 'IMPORTANT',
     displayMode: 'MODAL_AND_TOAST',
     soundMode: 'CHIME',
@@ -149,7 +152,8 @@ const BROADCAST_TEMPLATES: BroadcastTemplate[] = [
     name: 'Khẩn cấp: Sai hóa đơn',
     badge: 'Khẩn cấp',
     title: 'Khẩn cấp: Sai lệch hóa đơn / thanh toán',
-    message: 'Thu ngân kiểm tra lại giao dịch thanh toán đơn gần nhất ngay trước khi khách rời quán. Báo quản lý nếu cần hủy/sửa bill.',
+    message:
+      'Thu ngân kiểm tra lại giao dịch thanh toán đơn gần nhất ngay trước khi khách rời quán. Báo quản lý nếu cần hủy/sửa bill.',
     priority: 'URGENT',
     displayMode: 'MODAL_BLOCKING',
     soundMode: 'ALARM',
@@ -167,7 +171,8 @@ const BROADCAST_TEMPLATES: BroadcastTemplate[] = [
     name: 'Vệ sinh quầy & bàn',
     badge: 'Vệ sinh',
     title: 'Nhắc nhở: Dọn dẹp quầy & bổ sung vật dụng',
-    message: 'Nhân viên chú ý lau dọn bàn trống, bổ sung giấy ăn, gia vị và kiểm tra vệ sinh khu vực phục vụ trước giờ cao điểm.',
+    message:
+      'Nhân viên chú ý lau dọn bàn trống, bổ sung giấy ăn, gia vị và kiểm tra vệ sinh khu vực phục vụ trước giờ cao điểm.',
     priority: 'NORMAL',
     displayMode: 'TOAST_ONLY',
     soundMode: 'SILENT',
@@ -182,7 +187,8 @@ const BROADCAST_TEMPLATES: BroadcastTemplate[] = [
     name: 'Bảo trì máy in bill',
     badge: 'Kỹ thuật',
     title: 'Lưu ý: Máy in bill / KDS đang kiểm tra',
-    message: 'Máy in bếp đang reset kết nối mạng. Bộ phận phục vụ vui lòng theo dõi đơn món trực tiếp trên màn hình KDS/POS.',
+    message:
+      'Máy in bếp đang reset kết nối mạng. Bộ phận phục vụ vui lòng theo dõi đơn món trực tiếp trên màn hình KDS/POS.',
     priority: 'IMPORTANT',
     displayMode: 'TOAST_ONLY',
     soundMode: 'CHIME',
@@ -419,17 +425,14 @@ export function OwnerBroadcastsPage() {
 
   const updateSettingsMutation = useMutation({
     mutationFn: (values: UpdateStoreBroadcastSettingsInput) =>
-      apiRequest<StoreBroadcastSettingsDto>(
-        '/api/v1/owner/broadcasts/settings',
-        {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-CSRF-Token': csrfToken,
-          },
-          body: JSON.stringify(values),
-        }
-      ),
+      apiRequest<StoreBroadcastSettingsDto>('/api/v1/owner/broadcasts/settings', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrfToken,
+        },
+        body: JSON.stringify(values),
+      }),
     onSuccess: (data) => {
       toast.success('Đã lưu cấu hình mặc định thông báo phát');
       queryClient.setQueryData(['owner-broadcast-settings'], data);
@@ -1427,7 +1430,10 @@ export function OwnerBroadcastsPage() {
                         value={formSoundMode}
                         onChange={(val) => setFormSoundMode(val)}
                         options={[
-                          { label: '🔔 Tự động (Khẩn cấp: còi hú, thường: chuông)', value: 'DEFAULT' },
+                          {
+                            label: '🔔 Tự động (Khẩn cấp: còi hú, thường: chuông)',
+                            value: 'DEFAULT',
+                          },
                           { label: '🎵 Chuông ting êm dịu (Chime)', value: 'CHIME' },
                           { label: '🚨 Còi hú báo động (Alarm)', value: 'ALARM' },
                           { label: '🔇 Im lặng (Không tiếng chuông)', value: 'SILENT' },
@@ -1876,8 +1882,8 @@ export function OwnerBroadcastsPage() {
                         lineHeight: 1.4,
                       }}
                     >
-                      💡 <strong>Chế độ Chỉ Toast:</strong> Thông báo sẽ nổi ở thanh trên cùng kèm chuông
-                      báo mà không chặn màn hình order / tính tiền của nhân viên.
+                      💡 <strong>Chế độ Chỉ Toast:</strong> Thông báo sẽ nổi ở thanh trên cùng kèm
+                      chuông báo mà không chặn màn hình order / tính tiền của nhân viên.
                     </div>
                   </div>
                 ) : (
@@ -2332,7 +2338,8 @@ export function OwnerBroadcastsPage() {
                     ) : null}
                     {detailQuery.data.targetType === 'ROLE' ? (
                       <Tag color="orange">
-                        <TeamOutlined /> Vai trò: {(detailQuery.data.targetRoles ?? []).join(', ') || 'Chưa chọn'}
+                        <TeamOutlined /> Vai trò:{' '}
+                        {(detailQuery.data.targetRoles ?? []).join(', ') || 'Chưa chọn'}
                       </Tag>
                     ) : null}
                     <span style={{ fontSize: 12, color: '#64748b' }}>

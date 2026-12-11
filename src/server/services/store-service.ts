@@ -217,6 +217,7 @@ export class StoreService {
 
   async updateSettings(input: {
     storeId: string;
+    posTheme?: 'default' | 'christmas';
     name: string;
     phone: string | null;
     address: string | null;
@@ -245,8 +246,19 @@ export class StoreService {
     }
     const before = input.auditContext ? await this.repository.getSettings(input.storeId) : null;
     const now = Date.now();
+    const currentYear = Number(
+      new Intl.DateTimeFormat('en-US', { year: 'numeric', timeZone: 'Asia/Ho_Chi_Minh' }).format(
+        now,
+      ),
+    );
+    const thisChristmasEnd = Date.UTC(currentYear, 11, 25, 17);
+    const christmasEnd =
+      now < thisChristmasEnd ? thisChristmasEnd : Date.UTC(currentYear + 1, 11, 25, 17);
     await this.repository.updateSettings({
       ...input,
+      ...(input.posTheme === undefined
+        ? {}
+        : { posThemeExpiresAt: input.posTheme === 'christmas' ? christmasEnd : null }),
       now,
       configChange: this.configChange(input.storeId, now, input.auditContext),
     });

@@ -374,7 +374,8 @@ export class StaffBroadcastRepository {
       priority: broadcast.priority,
       displayMode: broadcast.displayMode ?? 'MODAL_AND_TOAST',
       soundMode: broadcast.soundMode ?? 'DEFAULT',
-      enableVibration: broadcast.enableVibration === undefined ? true : Boolean(broadcast.enableVibration),
+      enableVibration:
+        broadcast.enableVibration === undefined ? true : Boolean(broadcast.enableVibration),
       sendPush: broadcast.sendPush === undefined ? true : Boolean(broadcast.sendPush),
       targetType: broadcast.targetType,
       targetRoles,

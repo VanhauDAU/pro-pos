@@ -194,6 +194,8 @@ export interface PosOverviewSnapshot {
 }
 
 export interface PosStaffContext {
+  posTheme: 'default' | 'christmas';
+  posThemeExpiresAt: number | null;
   storeId: string;
   storeName: string;
   employeeId: string;

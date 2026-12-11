@@ -156,7 +156,11 @@ const menuItems: OwnerMenuItem[] = [
     section: 'staff',
     children: [
       { key: '/owner/staff', label: 'Danh sách nhân viên', icon: <TeamOutlined /> },
-      { key: '/owner/staff/broadcasts', label: 'Bắn thông báo POS', icon: <NotificationOutlined /> },
+      {
+        key: '/owner/staff/broadcasts',
+        label: 'Bắn thông báo POS',
+        icon: <NotificationOutlined />,
+      },
       { key: '/owner/staff/roles', label: 'Vai trò & quyền', icon: <UserOutlined /> },
     ],
   },

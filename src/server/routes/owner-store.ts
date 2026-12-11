@@ -27,6 +27,7 @@ ownerStoreRoutes.put('/settings', requirePermission('store.manage'), async (c) =
   const storeId = c.get('actor').storeId!;
   const result = await storeService(c).updateSettings({
     storeId,
+    ...(body.posTheme === undefined ? {} : { posTheme: body.posTheme }),
     name: body.name,
     phone: body.phone ?? null,
     address: body.address ?? null,

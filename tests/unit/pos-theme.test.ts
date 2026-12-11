@@ -3,9 +3,9 @@ import {
   isChristmasSeason,
   isThemeSeason,
   nextPosThemeEnd,
-  posThemeSchema,
   resolvePosTheme,
 } from '@contracts/pos-theme';
+import { posThemeSchema } from '@contracts/store';
 
 // Vietnam midnight of a calendar date, as a UTC timestamp.
 const vn = (year: number, month: number, day: number) =>

@@ -6,6 +6,7 @@ import { Toaster } from 'sonner';
 import { AnimatePresence, motion } from 'framer-motion';
 
 import { PosAppSplash } from '@client/features/pos/PosAppSplash';
+import { rememberedPosTheme } from '@client/features/pos/pos-skin';
 import { PwaUpdatePrompt } from '@client/features/pwa/PwaUpdatePrompt';
 import { appBootstrapQueryOptions } from '@client/features/bootstrap/app-bootstrap';
 import { ApiError } from '@client/lib/api';
@@ -57,7 +58,19 @@ function loadStaffPosAreasPage() {
   return staffPosAreasPagePromise;
 }
 
+let festiveLayerPreloaded = false;
+
+/** A device that last showed a festive theme fetches that layer alongside the POS chunks. */
+function preloadFestiveLayer() {
+  if (festiveLayerPreloaded || rememberedPosTheme() === 'default') return;
+  festiveLayerPreloaded = true;
+  void import('@client/features/pos/PosFestiveLayer').catch(() => {
+    festiveLayerPreloaded = false;
+  });
+}
+
 function preloadStaffPosSurface(surface: AppBootstrapSurface) {
+  preloadFestiveLayer();
   return surface === 'areas' ? loadStaffPosAreasPage() : loadStaffPosPortalPage();
 }
 

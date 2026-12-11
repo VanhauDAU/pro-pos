@@ -1,5 +1,7 @@
 import { z } from 'zod';
-import { posThemeSchema } from './pos-theme';
+import { POS_THEMES } from './pos-theme';
+
+export const posThemeSchema = z.enum(POS_THEMES);
 
 /** Vietnamese mobile (10 digits) and landline (10–11 digits) numbers. */
 export const VIETNAM_PHONE_REGEX = /^(?:02\d{8,9}|0[35789]\d{8})$/;

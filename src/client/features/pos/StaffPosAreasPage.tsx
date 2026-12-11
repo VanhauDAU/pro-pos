@@ -12,7 +12,7 @@ import {
 import { motion } from 'framer-motion';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, ConfigProvider, Empty, Spin } from 'antd';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router';
 
 import type { AppBootstrapResponse } from '@contracts/app-bootstrap';
@@ -328,17 +328,18 @@ function StaffTakeawayCreateCard({ navigate }: { navigate: ReturnType<typeof use
 interface StaffTakeawayCardItemProps {
   takeawayOrder: PosOverviewOrder;
   index: number;
-  now: number;
+  /** Pre-formatted, so the per-minute tick only re-renders cards whose label changed. */
+  durationLabel: string;
   navigate: ReturnType<typeof useNavigate>;
   cancelHoverPrefetch: () => void;
   prefetchOrderOnHoverIntent: (orderId: string) => void;
   prefetchOrder: (orderId: string) => void;
 }
 
-function StaffTakeawayCardItem({
+const StaffTakeawayCardItem = memo(function StaffTakeawayCardItem({
   takeawayOrder,
   index,
-  now,
+  durationLabel,
   navigate,
   cancelHoverPrefetch,
   prefetchOrderOnHoverIntent,
@@ -427,7 +428,7 @@ function StaffTakeawayCardItem({
       </div>
       <div className="staff-table-card__body">
         <div className="staff-table-card__meta">
-          <span>{formatTableShortDuration(takeawayOrder.openedAt, now)}</span>
+          <span>{durationLabel}</span>
           <span className="staff-table-card__dot">•</span>
           <span className="staff-table-card__dish-badge">
             <img
@@ -448,20 +449,21 @@ function StaffTakeawayCardItem({
       </div>
     </motion.button>
   );
-}
+});
 
 interface StaffTableCardItemProps {
   table: PosTable;
-  now: number;
+  /** Pre-formatted, so the per-minute tick only re-renders cards whose label changed. */
+  durationLabel: string;
   navigate: ReturnType<typeof useNavigate>;
   cancelHoverPrefetch: () => void;
   prefetchOrderOnHoverIntent: (orderId: string) => void;
   prefetchOrder: (orderId: string) => void;
 }
 
-function StaffTableCardItem({
+const StaffTableCardItem = memo(function StaffTableCardItem({
   table,
-  now,
+  durationLabel,
   navigate,
   cancelHoverPrefetch,
   prefetchOrderOnHoverIntent,
@@ -588,7 +590,7 @@ function StaffTableCardItem({
       {isOccupied ? (
         <div className="staff-table-card__body">
           <div className="staff-table-card__meta">
-            <span>{formatTableShortDuration(table.occupiedSince, now)}</span>
+            <span>{durationLabel}</span>
             <span className="staff-table-card__dot">•</span>
             <span className="staff-table-card__dish-badge">
               <img
@@ -610,7 +612,7 @@ function StaffTableCardItem({
       ) : null}
     </motion.button>
   );
-}
+});
 
 function AreasPage() {
   const navigate = useNavigate();
@@ -1087,7 +1089,7 @@ function AreasPage() {
                     key={takeawayOrder.id}
                     takeawayOrder={takeawayOrder}
                     index={index}
-                    now={now}
+                    durationLabel={formatTableShortDuration(takeawayOrder.openedAt, now)}
                     navigate={navigate}
                     cancelHoverPrefetch={cancelHoverPrefetch}
                     prefetchOrderOnHoverIntent={prefetchOrderOnHoverIntent}
@@ -1104,7 +1106,7 @@ function AreasPage() {
               <StaffTableCardItem
                 key={table.id}
                 table={table}
-                now={now}
+                durationLabel={formatTableShortDuration(table.occupiedSince, now)}
                 navigate={navigate}
                 cancelHoverPrefetch={cancelHoverPrefetch}
                 prefetchOrderOnHoverIntent={prefetchOrderOnHoverIntent}
@@ -1157,6 +1159,11 @@ function AreasPage() {
 
 function StaffPosAreasReady({ bootstrap }: { bootstrap: AppBootstrapResponse }) {
   const posTheme = usePosTheme(bootstrap.pos?.context);
+  // Stable object: a new one each render makes antd rebuild its config context.
+  const antdTheme = useMemo(
+    () => ({ token: { colorPrimary: posThemePrimaryColor(posTheme, BRAND), borderRadius: 8 } }),
+    [posTheme],
+  );
   const [notificationCenterOpen, setNotificationCenterOpen] = useState(false);
   const permissions = bootstrap.pos?.context.permissions ?? [];
   const canViewAreas = ['table.view', 'order.create', 'order.manage'].some((permission) =>
@@ -1169,9 +1176,7 @@ function StaffPosAreasReady({ bootstrap }: { bootstrap: AppBootstrapResponse }) 
   }, [bootstrap.auth.csrfToken]);
 
   return (
-    <ConfigProvider
-      theme={{ token: { colorPrimary: posThemePrimaryColor(posTheme, BRAND), borderRadius: 8 } }}
-    >
+    <ConfigProvider theme={antdTheme}>
       <RealtimeProvider>
         <PosNotificationsProvider>
           <div className={`staff-pos-shell${posThemeShellClass(posTheme)}`}>

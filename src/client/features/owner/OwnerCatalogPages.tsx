@@ -59,6 +59,7 @@ import { ProductImportModal } from './ProductImportModal';
 import { downloadCatalogWorkbook, type CatalogExportRow } from './catalog-excel';
 
 import { ApiError, apiRequest, jsonRequest } from '@client/lib/api';
+import { downscaleImageForUpload } from '@client/lib/image-downscale';
 
 type ProductType = 'QUANTITY' | 'WEIGHT' | 'TIME';
 type AvatarType = 'COLOR' | 'IMAGE';
@@ -1433,14 +1434,16 @@ export function OwnerProductFormPage({
       messageApi.error('Chỉ hỗ trợ PNG, JPEG hoặc WebP.');
       return;
     }
-    if (file.size > 5 * 1024 * 1024) {
-      messageApi.error('Ảnh không được vượt quá 5 MB.');
-      return;
-    }
     setUploading(true);
     try {
+      // Shrink first, so a large phone photo is accepted once it fits the 5 MB limit.
+      const upload = await downscaleImageForUpload(file);
+      if (upload.size > 5 * 1024 * 1024) {
+        messageApi.error('Ảnh không được vượt quá 5 MB.');
+        return;
+      }
       const body = new FormData();
-      body.append('file', file);
+      body.append('file', upload);
       const response = await fetch('/api/v1/media', {
         method: 'POST',
         credentials: 'include',

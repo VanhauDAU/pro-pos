@@ -1,5 +1,3 @@
-import { z } from 'zod';
-
 /**
  * POS themes chosen by the store owner.
  * - `default`: the normal POS look.
@@ -9,8 +7,12 @@ import { z } from 'zod';
  * - `tet`: lanterns, blossoms, an apricot pot, bánh chưng & lì xì, and small fireworks.
  * Festive themes only show inside their season and switch themselves off when it ends.
  */
-export const posThemeSchema = z.enum(['default', 'christmas_lite', 'christmas', 'tet_lite', 'tet']);
-export type PosTheme = z.infer<typeof posThemeSchema>;
+/*
+ * Plain constants on purpose: this module ships on the POS critical path, and importing zod
+ * here pulls the whole library into the first load. The zod schema lives in ./store.
+ */
+export const POS_THEMES = ['default', 'christmas_lite', 'christmas', 'tet_lite', 'tet'] as const;
+export type PosTheme = (typeof POS_THEMES)[number];
 export type PosThemeOccasion = 'christmas' | 'tet';
 
 const DAY_MS = 86_400_000;

@@ -27,6 +27,11 @@ body,
 }
 
 .pos-app-splash {
+  --splash-primary: #0975f7;
+  --splash-primary-rgb: 9, 117, 247;
+  --splash-dark: #0056b3;
+  --splash-end: #0284c7;
+  --splash-bar-end: #38bdf8;
   position: fixed;
   inset: 0;
   z-index: 9999;
@@ -60,14 +65,14 @@ body,
   position: absolute;
   inset: -6px;
   border-radius: 28px;
-  border: 2px solid rgba(9, 117, 247, 0.35);
+  border: 2px solid rgba(var(--splash-primary-rgb), 0.35);
   animation: posRingPulse 2s cubic-bezier(0.25, 0.8, 0.25, 1) infinite;
 }
 
 .pos-app-splash__pulse-ring--outer {
   inset: -14px;
   border-radius: 34px;
-  border: 1.5px solid rgba(9, 117, 247, 0.18);
+  border: 1.5px solid rgba(var(--splash-primary-rgb), 0.18);
   animation: posRingPulse 2s cubic-bezier(0.25, 0.8, 0.25, 1) infinite 0.4s;
 }
 
@@ -77,7 +82,7 @@ body,
   background: #fff;
   border-radius: 20px;
   box-shadow:
-    0 10px 25px rgba(9, 117, 247, 0.15),
+    0 10px 25px rgba(var(--splash-primary-rgb), 0.15),
     0 2px 6px rgba(0, 0, 0, 0.04);
   display: flex;
   align-items: center;
@@ -93,7 +98,7 @@ body,
   letter-spacing: 1.5px;
   color: #0f172a;
   margin-bottom: 14px;
-  background: linear-gradient(135deg, #0975f7 0%, #0284c7 100%);
+  background: linear-gradient(135deg, var(--splash-primary) 0%, var(--splash-end) 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 }
@@ -112,7 +117,7 @@ body,
   position: absolute;
   inset: 0 auto 0 0;
   width: 50%;
-  background: linear-gradient(90deg, #0975f7, #38bdf8);
+  background: linear-gradient(90deg, var(--splash-primary), var(--splash-bar-end));
   border-radius: 999px;
   animation: posShimmerProgress 1.4s ease-in-out infinite;
 }
@@ -121,6 +126,115 @@ body,
   font-size: 13px;
   color: #64748b;
   font-weight: 500;
+}
+
+/* Logo artwork colours follow the splash palette. */
+.pos-app-splash__screen {
+  fill: var(--splash-primary);
+}
+
+.pos-app-splash__stand {
+  fill: var(--splash-dark);
+}
+
+/* Festive splash: same layout, the store's last festive palette, a ribbon and a greeting. */
+.pos-app-splash.pos-app-splash--christmas {
+  --splash-primary: #c62f37;
+  --splash-primary-rgb: 198, 47, 55;
+  --splash-dark: #8e1b25;
+  --splash-end: #a3222c;
+  --splash-bar-end: #e8737a;
+  background: #f9f6f1;
+}
+
+.pos-app-splash.pos-app-splash--tet {
+  --splash-primary: #cf2e25;
+  --splash-primary-rgb: 207, 46, 37;
+  --splash-dark: #94170f;
+  --splash-end: #d99a1e;
+  --splash-bar-end: #e3ac2f;
+  background: #fdf8f0;
+}
+
+.pos-app-splash--christmas::before,
+.pos-app-splash--tet::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 5px;
+}
+
+.pos-app-splash--christmas::before {
+  background: repeating-linear-gradient(
+    135deg,
+    #c62f37 0 9px,
+    #fff 9px 13px,
+    #1f7a4d 13px 22px,
+    #fff 22px 26px
+  );
+}
+
+.pos-app-splash--tet::before {
+  background: linear-gradient(90deg, #e3ac2f, #cf2e25 25%, #e3ac2f 50%, #cf2e25 75%, #e3ac2f);
+}
+
+:is(.pos-app-splash--christmas, .pos-app-splash--tet) .pos-app-splash__brand {
+  background: linear-gradient(135deg, var(--splash-primary) 0%, var(--splash-end) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+
+:is(.pos-app-splash--christmas, .pos-app-splash--tet) .pos-app-splash__pulse-ring {
+  border-color: rgba(var(--splash-primary-rgb), 0.35);
+}
+
+:is(.pos-app-splash--christmas, .pos-app-splash--tet) .pos-app-splash__pulse-ring--outer {
+  border-color: rgba(var(--splash-primary-rgb), 0.18);
+}
+
+:is(.pos-app-splash--christmas, .pos-app-splash--tet) .pos-app-splash__icon {
+  box-shadow:
+    0 10px 25px rgba(var(--splash-primary-rgb), 0.15),
+    0 2px 6px rgba(0, 0, 0, 0.04);
+}
+
+:is(.pos-app-splash--christmas, .pos-app-splash--tet) .pos-app-splash__progress-bar {
+  background: linear-gradient(90deg, var(--splash-primary), var(--splash-bar-end));
+}
+
+.pos-app-splash__baubles {
+  animation: posSplashTwinkle 1.6s ease-in-out infinite alternate;
+}
+
+.pos-app-splash__lantern {
+  transform-origin: 24px 2px;
+  animation: posSplashSway 2.4s ease-in-out infinite alternate;
+}
+
+@keyframes posSplashTwinkle {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes posSplashSway {
+  from {
+    transform: rotate(-5deg);
+  }
+  to {
+    transform: rotate(5deg);
+  }
+}
+
+.pos-app-splash__greeting {
+  margin-top: 14px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: var(--splash-dark);
 }
 
 @keyframes posSplashFadeIn {

@@ -20,20 +20,20 @@ const requireFromVite = createRequire(createRequire(import.meta.url).resolve('vi
 const postcss = requireFromVite('postcss');
 
 /*
- * `eager` sheets load before the skin, so the skin keeps their exact specificity (`:where()`)
- * and wins only by source order — more specific state rules (paused, disabled…) still win.
- * Lazily loaded sheets come after the skin, so their overrides need the scope's specificity.
+ * Every emitted rule gets the same extra specificity (the scope), so the skin wins whatever order
+ * the stylesheets load in. To keep the sources' own cascade (paused / warning / disabled states
+ * overriding a blue default), rules of the same BEM block that set the same property family are
+ * re-emitted too, in source order, even when their colour is not blue.
  */
 const SOURCES = [
-  { file: 'src/client/styles/base.css', eager: true },
-  { file: 'src/client/styles/areas.css', eager: true },
-  { file: 'src/client/features/pos/mobile-product-picker.css', eager: false },
-  { file: 'src/client/features/pos/mobile-add-dish-tab.css', eager: false },
-  { file: 'src/client/features/pos/staff-broadcast-modal.css', eager: false },
+  'src/client/styles/base.css',
+  'src/client/styles/areas.css',
+  'src/client/features/pos/mobile-product-picker.css',
+  'src/client/features/pos/mobile-add-dish-tab.css',
+  'src/client/features/pos/staff-broadcast-modal.css',
 ];
 const OUTPUT = 'src/client/features/pos/pos-theme-skin.generated.css';
 const SCOPE = 'html[data-pos-skin]';
-const WEAK_SCOPE = ':where(html[data-pos-skin])';
 
 const COLOR_RE =
   /#(?:[0-9a-f]{6}|[0-9a-f]{3})\b|rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*(?:,\s*[\d.]+\s*)?\)/gi;
@@ -95,8 +95,8 @@ function reskinValue(value) {
   return changed ? next : null;
 }
 
-function scopeSelector(selector, eager) {
-  const scope = eager ? WEAK_SCOPE : SCOPE;
+function scopeSelector(selector) {
+  const scope = SCOPE;
   return selector
     .split(',')
     .map((part) => part.trim())
@@ -113,56 +113,83 @@ const out = postcss.root();
 let declarations = 0;
 const seen = new Set();
 
-function atRuleChain(rule) {
+const COLOR_FAMILIES = new Set([
+  'color',
+  'background',
+  'border',
+  'box',
+  'outline',
+  'fill',
+  'stroke',
+]);
+const family = (prop) => prop.split('-')[0];
+const setsColor = (value) =>
+  new RegExp(COLOR_RE.source, 'i').test(value) ||
+  /\b(?:transparent|none|inherit|currentcolor|white|black)\b|var\(/i.test(value);
+const blocksOf = (selector) =>
+  new Set([...selector.matchAll(/\.([a-z][\w-]*)/gi)].map(([, cls]) => cls.split(/__|--/)[0]));
+
+function emit(rule, decls) {
+  const scoped = postcss.rule({ selector: scopeSelector(rule.selector) });
+  decls.forEach((decl) => scoped.append(decl));
+  // Rebuild the @media / @supports chain around the rule.
+  let node = scoped;
+  let parent = rule.parent;
   const chain = [];
-  for (let parent = rule.parent; parent && parent.type === 'atrule'; parent = parent.parent) {
+  while (parent && parent.type === 'atrule') {
     chain.push(`@${parent.name} ${parent.params}`);
+    const wrapper = postcss.atRule({ name: parent.name, params: parent.params });
+    wrapper.append(node);
+    node = wrapper;
+    parent = parent.parent;
   }
-  return chain.join('|');
+  const key = `${chain.join('|')}::${scoped.toString()}`;
+  if (seen.has(key)) return;
+  seen.add(key);
+  declarations += decls.length;
+  out.append(node);
 }
 
-for (const { file: source, eager } of SOURCES) {
-  const css = readFileSync(new URL(source, `file://${root}`), 'utf8');
-  const parsed = postcss.parse(css, { from: source });
-  // Last declaration per (at-rule chain, selector, property): if the source itself overrides a
-  // blue declaration later on, re-emitting the blue one would undo that override.
-  const lastDecl = new Map();
-  parsed.walkDecls((decl) => {
-    const rule = decl.parent;
-    if (rule?.type !== 'rule') return;
-    lastDecl.set(`${atRuleChain(rule)}::${rule.selector}::${decl.prop}`, decl);
-  });
+const parsedSources = SOURCES.map((source) =>
+  postcss.parse(readFileSync(new URL(source, `file://${root}`), 'utf8'), { from: source }),
+);
+const isKeyframeStep = (rule) =>
+  rule.parent?.type === 'atrule' && /keyframes$/i.test(rule.parent.name);
+
+// Pass 1: which (block, property family) pairs carry a blue declaration.
+const blueFamilies = new Set();
+for (const parsed of parsedSources) {
   parsed.walkRules((rule) => {
-    // Skip keyframe steps.
-    if (rule.parent?.type === 'atrule' && /keyframes$/i.test(rule.parent.name)) return;
+    if (isKeyframeStep(rule)) return;
+    rule.each((node) => {
+      if (node.type !== 'decl' || node.prop.startsWith('--') || !reskinValue(node.value)) return;
+      for (const block of blocksOf(rule.selector))
+        blueFamilies.add(`${block}::${family(node.prop)}`);
+    });
+  });
+}
+
+// Pass 2: re-emit blue declarations re-coloured, and competing declarations unchanged.
+for (const parsed of parsedSources) {
+  parsed.walkRules((rule) => {
+    if (isKeyframeStep(rule)) return;
+    const blocks = [...blocksOf(rule.selector)];
     const decls = [];
     rule.each((node) => {
       if (node.type !== 'decl' || node.prop.startsWith('--')) return;
-      if (lastDecl.get(`${atRuleChain(rule)}::${rule.selector}::${node.prop}`) !== node) return;
       const value = reskinValue(node.value);
-      if (value) decls.push(postcss.decl({ prop: node.prop, value, important: node.important }));
+      if (value) {
+        decls.push(postcss.decl({ prop: node.prop, value, important: node.important }));
+        return;
+      }
+      const fam = family(node.prop);
+      if (!COLOR_FAMILIES.has(fam)) return;
+      if (!setsColor(node.value)) return;
+      if (blocks.some((block) => blueFamilies.has(`${block}::${fam}`))) {
+        decls.push(postcss.decl({ prop: node.prop, value: node.value, important: node.important }));
+      }
     });
-    if (!decls.length) return;
-
-    const scoped = postcss.rule({ selector: scopeSelector(rule.selector, eager) });
-    decls.forEach((decl) => scoped.append(decl));
-
-    // Rebuild the @media / @supports chain around the rule.
-    let node = scoped;
-    let parent = rule.parent;
-    const chain = [];
-    while (parent && parent.type === 'atrule') {
-      chain.push(`@${parent.name} ${parent.params}`);
-      const wrapper = postcss.atRule({ name: parent.name, params: parent.params });
-      wrapper.append(node);
-      node = wrapper;
-      parent = parent.parent;
-    }
-    const key = `${chain.join('|')}::${scoped.toString()}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    declarations += decls.length;
-    out.append(node);
+    if (decls.length) emit(rule, decls);
   });
 }
 

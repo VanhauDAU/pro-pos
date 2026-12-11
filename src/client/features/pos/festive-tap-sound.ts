@@ -3,7 +3,7 @@ import { isFestiveTheme, type PosTheme } from '@contracts/pos-theme';
 import { posSound } from '@client/lib/sound';
 
 /*
- * Soft "tap" sound on buttons and table cards while a festive theme (Noel / Tết) is on.
+ * Soft "tap" sound on table cards, primary buttons and the bottom nav while a festive theme (Noel / Tết) is on.
  * - Decoded once into a Web Audio buffer, so it plays instantly on every tap.
  * - Listens to `click` (not pointerdown) so scrolling a list never makes a sound.
  * - Respects the POS global mute and a per-device on/off switch (localStorage).
@@ -11,18 +11,13 @@ import { posSound } from '@client/lib/sound';
 
 const TAP_SRC = '/sounds/ui/tap.m4a';
 const STORAGE_KEY = 'pos-festive-tap-sound';
-const VOLUME = 0.32;
+const VOLUME = 0.12;
 const MIN_GAP_MS = 60;
+// Only the main touch points get a sound: table cards, primary buttons and the bottom nav.
 const TARGETS = [
-  'button',
-  '[role="button"]',
-  '[role="tab"]',
-  '[role="radio"]',
-  '[role="menuitem"]',
-  '.ant-btn',
-  '.ant-segmented-item',
-  '.ant-tabs-tab',
   '.staff-table-card',
+  '.ant-btn-color-primary.ant-btn-variant-solid',
+  '.staff-pos-bottom-nav button',
 ].join(',');
 
 class FestiveTapSound {

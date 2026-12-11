@@ -353,8 +353,8 @@ export function QrOrderConfirmModal({ open, onClose, areas }: QrOrderConfirmModa
                                 gap: 4,
                                 padding: '2px 8px',
                                 borderRadius: 12,
-                                background: '#eff6ff',
-                                color: '#1d4ed8',
+                                background: 'var(--skin-50, #eff6ff)',
+                                color: 'var(--skin-700, #1d4ed8)',
                                 fontSize: 12,
                                 fontWeight: 600,
                               }}

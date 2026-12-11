@@ -1956,7 +1956,7 @@ function MorePage({ auth }: { auth: AuthContextResponse }) {
                     width: 44,
                     height: 44,
                     borderRadius: 10,
-                    background: '#eff6ff',
+                    background: 'var(--skin-50, #eff6ff)',
                     color: 'var(--pos-primary, #0975f7)',
                     display: 'flex',
                     alignItems: 'center',
@@ -2042,7 +2042,7 @@ function MorePage({ auth }: { auth: AuthContextResponse }) {
                     width: 44,
                     height: 44,
                     borderRadius: 10,
-                    background: '#eff6ff',
+                    background: 'var(--skin-50, #eff6ff)',
                     color: 'var(--pos-primary, #0975f7)',
                     display: 'flex',
                     alignItems: 'center',
@@ -2128,7 +2128,7 @@ function MorePage({ auth }: { auth: AuthContextResponse }) {
                     width: 44,
                     height: 44,
                     borderRadius: 10,
-                    background: '#e0e7ff',
+                    background: 'var(--skin-100, #e0e7ff)',
                     color: '#4338ca',
                     display: 'flex',
                     alignItems: 'center',
@@ -7950,8 +7950,8 @@ function OrderEditor({
                           }}
                           style={{
                             fontSize: 12.5,
-                            color: '#0975F7',
-                            borderColor: '#91caff',
+                            color: 'var(--pos-primary, #0975f7)',
+                            borderColor: 'var(--skin-300, #91caff)',
                             borderRadius: 6,
                             fontWeight: 500,
                           }}
@@ -8549,7 +8549,7 @@ function OrderEditor({
               />
               <div className="staff-order-code">
                 <small>Mã đơn</small>
-                <strong style={{ color: '#0975F7', fontFamily: 'monospace' }}>
+                <strong style={{ color: 'var(--pos-primary, #0975f7)', fontFamily: 'monospace' }}>
                   {isNew
                     ? 'Sinh khi lưu'
                     : quote.data?.order.displayCode ||
@@ -8788,8 +8788,8 @@ function OrderEditor({
                               }}
                               style={{
                                 fontSize: 12.5,
-                                color: '#0975F7',
-                                borderColor: '#91caff',
+                                color: 'var(--pos-primary, #0975f7)',
+                                borderColor: 'var(--skin-300, #91caff)',
                                 borderRadius: 6,
                                 fontWeight: 500,
                               }}
@@ -9159,7 +9159,10 @@ function OrderEditor({
                           </span>
                           <strong
                             className="staff-order-info-value"
-                            style={{ color: '#0975F7', fontFamily: 'monospace' }}
+                            style={{
+                              color: 'var(--pos-primary, #0975f7)',
+                              fontFamily: 'monospace',
+                            }}
                           >
                             {isNew
                               ? 'Sinh khi lưu'
@@ -9182,8 +9185,8 @@ function OrderEditor({
                             onClick={() => void handleOpenTableQrModal()}
                             className="staff-action-qr-btn"
                             style={{
-                              borderColor: '#0975F7',
-                              color: '#0975F7',
+                              borderColor: 'var(--pos-primary, #0975f7)',
+                              color: 'var(--pos-primary, #0975f7)',
                               fontWeight: 600,
                             }}
                           >
@@ -10284,7 +10287,7 @@ function OrderEditor({
                   style={{
                     borderRadius: 12,
                     fontSize: 12,
-                    background: deleteItemReason === tag ? '#e6f4ff' : undefined,
+                    background: deleteItemReason === tag ? 'var(--skin-100, #e6f4ff)' : undefined,
                     borderColor:
                       deleteItemReason === tag ? 'var(--pos-primary, #1677ff)' : undefined,
                   }}
@@ -10352,7 +10355,7 @@ function OrderEditor({
                   style={{
                     borderRadius: 12,
                     fontSize: 12,
-                    background: deleteTimeReason === tag ? '#e6f4ff' : undefined,
+                    background: deleteTimeReason === tag ? 'var(--skin-100, #e6f4ff)' : undefined,
                     borderColor:
                       deleteTimeReason === tag ? 'var(--pos-primary, #1677ff)' : undefined,
                   }}
@@ -10422,7 +10425,7 @@ function OrderEditor({
                   style={{
                     borderRadius: 12,
                     fontSize: 12,
-                    background: cancelReason === tag ? '#e6f4ff' : undefined,
+                    background: cancelReason === tag ? 'var(--skin-100, #e6f4ff)' : undefined,
                     borderColor: cancelReason === tag ? 'var(--pos-primary, #1677ff)' : undefined,
                   }}
                 >
@@ -10520,7 +10523,7 @@ function OrderEditor({
           <div className="staff-mobile-actions-info-card">
             <div className="staff-mobile-actions-info-row">
               <span>Mã đơn hàng:</span>
-              <strong style={{ color: '#0975F7', fontFamily: 'monospace' }}>
+              <strong style={{ color: 'var(--pos-primary, #0975f7)', fontFamily: 'monospace' }}>
                 {isNew
                   ? 'Chưa tạo'
                   : quote.data?.order.displayCode ||
@@ -10561,8 +10564,8 @@ function OrderEditor({
                   void handleOpenTableQrModal();
                 }}
                 style={{
-                  borderColor: '#0975F7',
-                  color: '#0975F7',
+                  borderColor: 'var(--pos-primary, #0975f7)',
+                  color: 'var(--pos-primary, #0975f7)',
                   fontWeight: 600,
                 }}
               >

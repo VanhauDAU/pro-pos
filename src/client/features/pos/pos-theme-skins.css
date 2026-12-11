@@ -32,8 +32,11 @@ html[data-pos-skin='christmas'] {
     #ffffff 22px 26px
   );
   --skin-card-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-12 -12 24 24'%3E%3Cg fill='none' stroke='%23c62f37' stroke-width='1.3' stroke-linecap='round' opacity='.13'%3E%3Cg id='a'%3E%3Cpath d='M0 0V-10M-2.8-7.4L0-4.8L2.8-7.4'/%3E%3C/g%3E%3Cuse href='%23a' transform='rotate(60)'/%3E%3Cuse href='%23a' transform='rotate(120)'/%3E%3Cuse href='%23a' transform='rotate(180)'/%3E%3Cuse href='%23a' transform='rotate(240)'/%3E%3Cuse href='%23a' transform='rotate(300)'/%3E%3C/g%3E%3C/svg%3E");
-  --skin-available-border: #b7cbbd;
+  --skin-available-border: #ddd3cc;
   --pos-primary: var(--skin-500);
+  --brand-primary: var(--skin-500);
+  --brand-primary-dark: var(--skin-700);
+  --brand-primary-soft: var(--skin-50);
 }
 
 html[data-pos-skin='tet'] {
@@ -56,8 +59,11 @@ html[data-pos-skin='tet'] {
   --skin-page: #fdf8f0;
   --skin-ribbon: linear-gradient(90deg, #e3ac2f, #cf2e25 25%, #e3ac2f 50%, #cf2e25 75%, #e3ac2f);
   --skin-card-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-10 -10 20 20'%3E%3Cg fill='%23e3ac2f' opacity='.22'%3E%3Cellipse cy='-5' rx='3.3' ry='4.6'/%3E%3Cellipse cy='-5' rx='3.3' ry='4.6' transform='rotate(72)'/%3E%3Cellipse cy='-5' rx='3.3' ry='4.6' transform='rotate(144)'/%3E%3Cellipse cy='-5' rx='3.3' ry='4.6' transform='rotate(216)'/%3E%3Cellipse cy='-5' rx='3.3' ry='4.6' transform='rotate(288)'/%3E%3C/g%3E%3Ccircle r='2' fill='%23cf2e25' opacity='.22'/%3E%3C/svg%3E");
-  --skin-available-border: #e2cf9f;
+  --skin-available-border: #e4d6c2;
   --pos-primary: var(--skin-500);
+  --brand-primary: var(--skin-500);
+  --brand-primary-dark: var(--skin-700);
+  --brand-primary-soft: var(--skin-50);
 }
 
 /* ---------- Page and header ---------- */
@@ -112,7 +118,7 @@ html[data-pos-skin] .staff-table-card--occupied:not(.staff-table-card--paused) {
   background-size: 74px 74px;
   box-shadow:
     0 2px 10px rgba(var(--skin-500-rgb), 0.1),
-    inset 0 3px 0 var(--skin-accent);
+    inset 0 3px 0 var(--skin-500);
 }
 
 html[data-pos-skin]
@@ -131,23 +137,60 @@ html[data-pos-skin] .staff-table-card--takeaway-create:hover {
   box-shadow: 0 4px 14px rgba(var(--skin-500-rgb), 0.14) !important;
 }
 
-/* ---------- Navigation: active states get a gold / pine underline ---------- */
+/* ---------- Navigation: one colour for every active state ---------- */
 
 html[data-pos-skin] .staff-pos-bottom-nav button.is-active {
   background: var(--skin-50);
   color: var(--skin-500);
-  box-shadow: inset 0 -3px 0 var(--skin-accent);
+  box-shadow: none;
+}
+
+/* The nav icons are blue artwork: grey when idle, the skin colour when active. */
+html[data-pos-skin] .staff-pos-nav-img {
+  filter: grayscale(1) brightness(0.92) opacity(0.75);
+}
+
+html[data-pos-skin='christmas'] .staff-pos-bottom-nav button.is-active .staff-pos-nav-img {
+  filter: hue-rotate(146deg) saturate(1.15) brightness(0.9);
+}
+
+html[data-pos-skin='tet'] .staff-pos-bottom-nav button.is-active .staff-pos-nav-img {
+  filter: hue-rotate(150deg) saturate(1.25) brightness(0.95);
+}
+
+html[data-pos-skin] .staff-status-tab.is-active {
+  color: var(--skin-500);
 }
 
 html[data-pos-skin] .staff-status-tab.is-active::after {
-  background: linear-gradient(90deg, var(--skin-500), var(--skin-accent));
+  background: var(--skin-500);
 }
 
-html[data-pos-skin] .staff-area-sidebar__item.is-active {
-  background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.14), rgba(0, 0, 0, 0.08));
-  box-shadow:
-    0 3px 10px rgba(var(--skin-500-rgb), 0.25),
-    inset 0 -2px 0 var(--skin-accent);
+html[data-pos-skin] .staff-area-sidebar__item.is-active,
+html[data-pos-skin] .staff-area-pill.is-active {
+  border-color: var(--skin-500);
+  background: var(--skin-500);
+  color: #fff;
+  box-shadow: 0 3px 10px rgba(var(--skin-500-rgb), 0.25);
+}
+
+html[data-pos-skin] .staff-area-pill--takeaway:not(.is-active),
+html[data-pos-skin] .staff-area-sidebar__item--takeaway:not(.is-active) {
+  border-color: var(--skin-300);
+  background: var(--skin-50);
+  color: var(--skin-700);
+}
+
+/* ---------- Header utilities ---------- */
+
+html[data-pos-skin] .staff-pos-music-btn.is-on {
+  border-color: var(--skin-200);
+  background: var(--skin-50);
+  color: var(--skin-500);
+}
+
+html[data-pos-skin] .staff-pos-music-btn:focus-visible {
+  outline-color: var(--skin-700);
 }
 
 /* ---------- Inputs ---------- */

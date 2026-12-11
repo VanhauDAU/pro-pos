@@ -133,6 +133,8 @@ import { PosCustomerSelector } from './PosCustomerSelector';
 import { MobileProductRow } from './MobileProductRow';
 import { MobileAddDishTab } from './MobileAddDishTab';
 import { closedOrderExit, useClosedOrderExit } from './useClosedOrderExit';
+import { runIdempotentAction } from './idempotent-action';
+import { quickCashAmounts } from './quick-cash';
 import { getPosCustomerAccess } from './pos-customer-access';
 import { posThemePrimaryColor } from '@contracts/pos-theme';
 import { PosAppSplash } from './PosAppSplash';
@@ -1077,6 +1079,62 @@ function formatDurationVietnamese(seconds: number | null | undefined) {
   return parts.join(' ');
 }
 
+/** Current time, refreshed every second only while `active`. */
+function useTickingNow(active: boolean, offsetMs = 0): number {
+  const [now, setNow] = useState(() => Date.now() + offsetMs);
+  useEffect(() => {
+    if (!active) return undefined;
+    setNow(Date.now() + offsetMs);
+    const timer = window.setInterval(() => setNow(Date.now() + offsetMs), 1000);
+    return () => window.clearInterval(timer);
+  }, [active, offsetMs]);
+  return now;
+}
+
+type LiveElapsedTextProps = {
+  /** Seconds the server counted when the quote was fetched. */
+  baseSeconds: number;
+  /** Local time the quote was fetched, or null when the clock is not running. */
+  runningSinceMs: number | null;
+  format: (seconds: number) => string;
+};
+
+/**
+ * Ticking time label. It owns the 1 s interval so only this text re-renders each second,
+ * not the whole order editor.
+ */
+const LiveElapsedText = memo(function LiveElapsedText({
+  baseSeconds,
+  runningSinceMs,
+  format,
+}: LiveElapsedTextProps) {
+  const now = useTickingNow(runningSinceMs !== null);
+  const extra =
+    runningSinceMs === null ? 0 : Math.max(0, Math.floor((now - runningSinceMs) / 1000));
+  return <>{format(baseSeconds + extra)}</>;
+});
+
+type DraftElapsedTextProps = {
+  startMs: number | null;
+  endMs: number | null;
+  serverTimeOffsetMs: number;
+  live: Omit<LiveElapsedTextProps, 'format'>;
+};
+
+/** Billable time of an edited range; an open range counts up to the server's "now". */
+const DraftElapsedText = memo(function DraftElapsedText({
+  startMs,
+  endMs,
+  serverTimeOffsetMs,
+  live,
+}: DraftElapsedTextProps) {
+  const now = useTickingNow(startMs !== null && endMs === null, serverTimeOffsetMs);
+  if (startMs === null) return <LiveElapsedText {...live} format={formatElapsed} />;
+  const effectiveEndMs = endMs ?? now;
+  const seconds = effectiveEndMs <= startMs ? 0 : Math.floor((effectiveEndMs - startMs) / 1000);
+  return <>{formatElapsed(seconds)}</>;
+});
+
 function formatClock(timestamp: number) {
   return new Intl.DateTimeFormat('vi-VN', {
     hour: '2-digit',
@@ -1103,6 +1161,20 @@ function mutationHeaders(csrfToken: string) {
   return { 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID() };
 }
 
+/** POST through `runIdempotentAction`, so a re-tap after a lost response is not applied twice. */
+function idempotentJsonRequest<T>(
+  scope: string,
+  csrfToken: string,
+  path: string,
+  body: unknown,
+): Promise<T> {
+  return runIdempotentAction(scope, `${path}\n${JSON.stringify(body)}`, (key) =>
+    jsonRequest<T>(path, body, {
+      headers: { 'X-CSRF-Token': csrfToken, 'Idempotency-Key': key },
+    }),
+  );
+}
+
 /**
  * Returns a function with a stable identity that always calls the latest `fn`.
  * Lets memoized children (product rows/cards) skip re-rendering when the parent
@@ -1116,12 +1188,24 @@ function useStableCallback<A extends unknown[], R>(fn: (...args: A) => R): (...a
   return useCallback((...args: A) => fnRef.current(...args), []);
 }
 
+/**
+ * Debounces by content, not identity: a value that is a new object with the same JSON is
+ * ignored. Without this, an input rebuilt on every render restarts the timer, the timer's
+ * setState renders again, and the editor re-renders every `delayMs` forever.
+ */
 function useDebouncedValue<T>(value: T, delayMs: number): T {
   const [debounced, setDebounced] = useState(value);
+  const key = JSON.stringify(value);
+  const debouncedKeyRef = useRef(key);
   useEffect(() => {
-    const timer = window.setTimeout(() => setDebounced(value), delayMs);
+    if (key === debouncedKeyRef.current) return;
+    const timer = window.setTimeout(() => {
+      debouncedKeyRef.current = key;
+      setDebounced(value);
+    }, delayMs);
     return () => window.clearTimeout(timer);
-  }, [delayMs, value]);
+    // `value` is read through `key`: same key means same content.
+  }, [delayMs, key]);
   return debounced;
 }
 
@@ -4680,7 +4764,7 @@ function OrderEditor({
   const [resuming, setResuming] = useState(false);
   const [autoResumeRetryToken, setAutoResumeRetryToken] = useState(0);
   const [stoppingTime, setStoppingTime] = useState(false);
-  const [clockNow, setClockNow] = useState(() => Date.now());
+  const [clockNow] = useState(() => Date.now());
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 900 : false,
   );
@@ -5281,13 +5365,6 @@ function OrderEditor({
   }, [tables.data, isNew, preselectedTableId, quote.data?.order.tableId, selectedTable]);
 
   const hasConfiguredHourlyPrice = Boolean(currentOrderTable?.defaultPriceVnd);
-
-  useEffect(() => {
-    const hasRunningTime = quote.data?.time?.status === 'RUNNING';
-    if (!hasRunningTime) return undefined;
-    const timer = window.setInterval(() => setClockNow(Date.now() + serverTimeOffsetMs), 1000);
-    return () => window.clearInterval(timer);
-  }, [quote.data?.time?.status, serverTimeOffsetMs]);
 
   useEffect(() => {
     if (!isNew && quote.data && searchParams.get('checkout') === '1' && !isDesktopPayment) {
@@ -6123,7 +6200,9 @@ function OrderEditor({
         await saveWithTableV1(table, checkoutAfterSave);
         return;
       }
-      const snapshot = await jsonRequest<OrderMutationSnapshot>(
+      const snapshot = await idempotentJsonRequest<OrderMutationSnapshot>(
+        `open:${table.id}`,
+        csrf,
         '/api/v1/pos/orders/open',
         {
           orderType: 'DINE_IN',
@@ -6139,7 +6218,6 @@ function OrderEditor({
           },
           ...(manualPromotionIds === null ? {} : { promotionIds: manualPromotionIds }),
         },
-        { headers: mutationHeaders(csrf) },
       );
       completeCreatedOrder(snapshot, checkoutAfterSave);
     } catch (error) {
@@ -6179,7 +6257,9 @@ function OrderEditor({
   };
 
   const createTakeawayOrderFromDraft = async () => {
-    return jsonRequest<OrderMutationSnapshot>(
+    return idempotentJsonRequest<OrderMutationSnapshot>(
+      'open:takeaway',
+      csrf,
       '/api/v1/pos/orders/open',
       {
         orderType: 'TAKEAWAY',
@@ -6193,7 +6273,6 @@ function OrderEditor({
         },
         ...(manualPromotionIds === null ? {} : { promotionIds: manualPromotionIds }),
       },
-      { headers: mutationHeaders(csrf) },
     );
   };
 
@@ -6238,7 +6317,9 @@ function OrderEditor({
         }
         return;
       }
-      const snapshot = await jsonRequest<OrderMutationSnapshot>(
+      const snapshot = await idempotentJsonRequest<OrderMutationSnapshot>(
+        `save:${quote.data.order.id}`,
+        csrf,
         `/api/v1/pos/orders/${quote.data.order.id}/save`,
         {
           expectedOrderVersion: quote.data.order.version,
@@ -6249,7 +6330,6 @@ function OrderEditor({
             : {}),
           ...(manualPromotionIds === null ? {} : { promotionIds: manualPromotionIds }),
         },
-        { headers: mutationHeaders(csrf) },
       );
       applyOrderMutationSnapshot(snapshot);
       clearOrderDraft();
@@ -6820,32 +6900,36 @@ function OrderEditor({
     }
   };
 
-  const draftDisplayItems = draftLines.map((line) => {
-    const quantityMilli = line.quantityMilli;
-    const unitPriceVnd = line.variant.salePriceVnd ?? 0;
-    const gross = calculateLineTotal(unitPriceVnd, quantityMilli);
-    const discount = calculateDiscountAmount(gross, line.discountType, line.discountInputValue);
-    const net = gross - discount;
-    return {
-      id: line.id,
-      productId: line.product.productId,
-      variantId: line.variant.id,
-      productType: line.product.productType,
-      productName: line.product.productName,
-      variantName: line.variant.name,
-      unitName: line.product.unitName,
-      unitPriceVnd,
-      quantityMilli,
-      grossLineTotalVnd: gross,
-      discountAmountVnd: discount,
-      discountType: line.discountType,
-      discountInputValue: line.discountInputValue,
-      discountReason: line.discountReason,
-      netLineTotalVnd: net,
-      note: line.note,
-      promotionGift: undefined,
-    };
-  });
+  const draftDisplayItems = useMemo(
+    () =>
+      draftLines.map((line) => {
+        const quantityMilli = line.quantityMilli;
+        const unitPriceVnd = line.variant.salePriceVnd ?? 0;
+        const gross = calculateLineTotal(unitPriceVnd, quantityMilli);
+        const discount = calculateDiscountAmount(gross, line.discountType, line.discountInputValue);
+        const net = gross - discount;
+        return {
+          id: line.id,
+          productId: line.product.productId,
+          variantId: line.variant.id,
+          productType: line.product.productType,
+          productName: line.product.productName,
+          variantName: line.variant.name,
+          unitName: line.product.unitName,
+          unitPriceVnd,
+          quantityMilli,
+          grossLineTotalVnd: gross,
+          discountAmountVnd: discount,
+          discountType: line.discountType,
+          discountInputValue: line.discountInputValue,
+          discountReason: line.discountReason,
+          netLineTotalVnd: net,
+          note: line.note,
+          promotionGift: undefined,
+        };
+      }),
+    [draftLines],
+  );
   const projectedSavedItems = useMemo(
     () =>
       (quote.data?.items ?? [])
@@ -7238,25 +7322,38 @@ function OrderEditor({
 
   const displayedTotal = Math.max(0, combinedSubtotal - totalDiscount);
   const isNewOrderTotalPending = isNew && regularProductCount === 0 && totalTimeGross === 0;
-  const liveElapsedSeconds = quote.data?.time
-    ? quote.data.time.elapsedSeconds +
-      (quote.data.time.status === 'RUNNING' && !quote.data.time.endedAtMs
-        ? Math.max(0, Math.floor((clockNow - quote.dataUpdatedAt) / 1000))
-        : 0)
-    : 0;
-
-  const draftElapsedSeconds = useMemo(() => {
-    if (!timeRangeDraft.startedAt || !timeRangeDraft.startedAt.isValid()) {
-      return liveElapsedSeconds;
-    }
-    const startMs = timeRangeDraft.startedAt.valueOf();
-    const endMs =
-      timeRangeDraft.endedAt && timeRangeDraft.endedAt.isValid()
-        ? timeRangeDraft.endedAt.valueOf()
-        : clockNow;
-    if (endMs <= startMs) return 0;
-    return Math.max(0, Math.floor((endMs - startMs) / 1000));
-  }, [timeRangeDraft.startedAt, timeRangeDraft.endedAt, clockNow, liveElapsedSeconds]);
+  // Both sides of the running delta are local clock readings, so no server offset here.
+  const liveElapsed = useMemo(
+    () => ({
+      baseSeconds: quote.data?.time?.elapsedSeconds ?? 0,
+      runningSinceMs:
+        quote.data?.time?.status === 'RUNNING' && !quote.data.time.endedAtMs
+          ? quote.dataUpdatedAt
+          : null,
+    }),
+    [
+      quote.data?.time?.elapsedSeconds,
+      quote.data?.time?.status,
+      quote.data?.time?.endedAtMs,
+      quote.dataUpdatedAt,
+    ],
+  );
+  const draftRangeStartMs =
+    timeRangeDraft.startedAt && timeRangeDraft.startedAt.isValid()
+      ? timeRangeDraft.startedAt.valueOf()
+      : null;
+  const draftRangeEndMs =
+    timeRangeDraft.endedAt && timeRangeDraft.endedAt.isValid()
+      ? timeRangeDraft.endedAt.valueOf()
+      : null;
+  const draftElapsedText = (
+    <DraftElapsedText
+      startMs={draftRangeStartMs}
+      endMs={draftRangeEndMs}
+      serverTimeOffsetMs={serverTimeOffsetMs}
+      live={liveElapsed}
+    />
+  );
 
   const applyPromotion = async (promotionIds: string[]) => {
     setManualPromotionIds(promotionIds);
@@ -8008,7 +8105,8 @@ function OrderEditor({
                                 : 'Hiện tại'}
                           </div>
                           <div>
-                            Tổng thời gian tạm tính: {formatDurationVietnamese(liveElapsedSeconds)}
+                            Tổng thời gian tạm tính:{' '}
+                            <LiveElapsedText {...liveElapsed} format={formatDurationVietnamese} />
                           </div>
                           {quote.data.time.tableSegments &&
                             quote.data.time.tableSegments.length > 1 && (
@@ -8858,7 +8956,9 @@ function OrderEditor({
                               <div className="staff-time-line__summary">
                                 <span>
                                   Tổng thời gian:{' '}
-                                  <strong>{formatElapsed(liveElapsedSeconds)}</strong>
+                                  <strong>
+                                    <LiveElapsedText {...liveElapsed} format={formatElapsed} />
+                                  </strong>
                                 </span>
                               </div>
                             </button>
@@ -8907,7 +9007,10 @@ function OrderEditor({
                                         quote.data.time.pausedAtMs
                                       ? formatClock(quote.data.time.pausedAtMs)
                                       : 'Hiện tại'}{' '}
-                                  · Tổng: <strong>{formatElapsed(liveElapsedSeconds)}</strong>
+                                  · Tổng:{' '}
+                                  <strong>
+                                    <LiveElapsedText {...liveElapsed} format={formatElapsed} />
+                                  </strong>
                                 </span>
                               </div>
                             </button>
@@ -10010,7 +10113,7 @@ function OrderEditor({
               </div>
               <div className="staff-time-detail-row staff-time-detail-row--highlight">
                 <span>Tổng thời gian tính tiền</span>
-                <b>{formatElapsed(draftElapsedSeconds)}</b>
+                <b>{draftElapsedText}</b>
               </div>
             </section>
 
@@ -10180,7 +10283,7 @@ function OrderEditor({
               </div>
               <div className="staff-time-detail-row staff-time-detail-row--highlight">
                 <span>Tổng thời gian tính tiền (Dự kiến)</span>
-                <b>{formatElapsed(draftElapsedSeconds)}</b>
+                <b>{draftElapsedText}</b>
               </div>
             </section>
           </div>
@@ -11194,14 +11297,6 @@ const PAYMENT_METHODS: PaymentMethodItem[] = [
   },
 ];
 
-function quickCashAmounts(totalVnd: number) {
-  const amounts = new Set<number>([totalVnd]);
-  for (const denomination of [1_000, 5_000, 10_000, 50_000, 100_000, 200_000]) {
-    amounts.add((Math.floor(totalVnd / denomination) + 1) * denomination);
-  }
-  return [...amounts].filter((amount) => amount >= totalVnd).slice(0, 6);
-}
-
 function formatBankAccountOption(account: BankAccountDto): string {
   const bankTitle = account.bankName || account.bankCode || 'Ngân hàng';
   const holder = account.accountName ? ` · ${account.accountName}` : '';
@@ -11741,11 +11836,13 @@ function PaymentPage({
     setSubmitting(true);
     let paymentCompleted = false;
     try {
-      const result = await jsonRequest<{
+      const result = await idempotentJsonRequest<{
         invoiceId: string;
         displayCode?: string;
         tableSummaries?: PosTable[];
       }>(
+        `checkout:${quote.data.order.id}`,
+        csrf,
         `/api/v1/pos/orders/${quote.data.order.id}/checkout`,
         {
           expectedOrderVersion: quote.data.order.version,
@@ -11777,7 +11874,6 @@ function PaymentPage({
                 : undefined,
           debtAmountVnd: isMultiMethod ? debtAmount : isDebtMethod ? totalVnd - cashApplied : 0,
         },
-        { headers: mutationHeaders(csrf) },
       );
       const changedTables = new Map(
         (result.tableSummaries ?? []).map((table) => [table.id, table]),

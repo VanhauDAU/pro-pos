@@ -17,6 +17,19 @@ export function endMutation() {
   notify();
 }
 
+/** Resolves once no API mutation is in flight (at once if none is). */
+export function whenNoMutationInFlight(): Promise<void> {
+  if (activeMutations === 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const listener = () => {
+      if (activeMutations > 0) return;
+      listeners.delete(listener);
+      resolve();
+    };
+    listeners.add(listener);
+  });
+}
+
 export function useMutationInFlight() {
   return useSyncExternalStore(
     (listener) => {

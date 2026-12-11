@@ -6,7 +6,8 @@ import {
 } from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
 
-self.skipWaiting();
+// No skipWaiting on install: a new version waits until the user taps "Cập nhật" in
+// PwaUpdatePrompt (SKIP_WAITING below), so a deploy never swaps code under an open order.
 clientsClaim();
 cleanupOutdatedCaches();
 // eslint-disable-next-line no-underscore-dangle
@@ -49,10 +50,6 @@ registerRoute(
     return response;
   },
 );
-
-self.addEventListener('install', () => {
-  self.skipWaiting();
-});
 
 self.addEventListener('message', (event) => {
   if (event.data?.type === 'SKIP_WAITING') self.skipWaiting();

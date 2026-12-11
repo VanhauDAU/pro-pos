@@ -1,20 +1,45 @@
 import { Alert, Button } from 'antd';
+import type { CSSProperties } from 'react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 
 import { useMutationInFlight } from '@client/lib/request-activity';
+
+const UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
+
+// Inline so the banner is positioned on every surface, including the POS table board,
+// which does not load base.css.
+const BANNER_STYLE: CSSProperties = {
+  position: 'fixed',
+  zIndex: 1100,
+  top: 16,
+  right: 16,
+  width: 'min(420px, calc(100vw - 32px))',
+  boxShadow: '0 8px 28px rgb(15 23 42 / 18%)',
+};
 
 export function PwaUpdatePrompt() {
   const mutationInFlight = useMutationInFlight();
   const {
     needRefresh: [needRefresh, setNeedRefresh],
     updateServiceWorker,
-  } = useRegisterSW({ immediate: true });
+  } = useRegisterSW({
+    immediate: true,
+    // POS tablets stay on one page all shift, so the browser rarely checks for a new
+    // version by itself. Ask periodically; a found update shows this banner.
+    onRegisteredSW(_swUrl, registration) {
+      if (!registration) return;
+      window.setInterval(() => {
+        if (navigator.onLine) void registration.update().catch(() => undefined);
+      }, UPDATE_CHECK_INTERVAL_MS);
+    },
+  });
 
   if (!needRefresh) return null;
 
   return (
     <Alert
       className="pwa-update-banner"
+      style={BANNER_STYLE}
       type="info"
       showIcon
       title="Có phiên bản Pro POS mới"

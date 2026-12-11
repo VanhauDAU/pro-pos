@@ -220,9 +220,7 @@ export function PosThemePicker({
       <p className="pos-theme-picker__note">
         {!selectedOccasion || !selectedSeason
           ? 'POS dùng giao diện thường, không có hiệu ứng.'
-          : isThemeSeason(selectedOccasion, now)
-            ? `Hiệu ứng ${selectedSeason.title} áp dụng cho mọi máy POS ngay sau khi bấm Lưu và tự tắt sau ${selectedSeason.range.split(' – ')[1]} (giờ Việt Nam).`
-            : `Chưa tới mùa: hiệu ứng ${selectedSeason.title} sẽ tự hiển thị trong ${selectedSeason.range} và tự tắt khi hết mùa (giờ Việt Nam).`}
+          : `Hiệu ứng ${selectedSeason.title} áp dụng ngay cho mọi máy POS sau khi bấm Lưu và tự tắt sau ${selectedSeason.range.split(' – ')[1]} (giờ Việt Nam).`}
       </p>
     </div>
   );

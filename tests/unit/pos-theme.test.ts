@@ -29,7 +29,7 @@ describe('POS theme seasons', () => {
     ]);
   });
 
-  it('shows a Christmas theme only while unexpired and in season', () => {
+  it('shows a Christmas theme until it expires', () => {
     const inSeason = Date.UTC(2026, 11, 11, 5);
     const end = nextPosThemeEnd('christmas', inSeason)!;
     expect(end).toBe(vn(2026, 12, 26));
@@ -40,7 +40,10 @@ describe('POS theme seasons', () => {
     expect(resolvePosTheme('default', end, inSeason)).toBe('default');
     const july = Date.UTC(2027, 6, 1);
     expect(nextPosThemeEnd('christmas', july)).toBe(vn(2027, 12, 26));
-    expect(resolvePosTheme('christmas', nextPosThemeEnd('christmas', july), july)).toBe('default');
+    // Picked out of season: shows right away until the end of the coming season.
+    expect(resolvePosTheme('christmas', nextPosThemeEnd('christmas', july), july)).toBe(
+      'christmas',
+    );
     expect(nextPosThemeEnd('christmas', vn(2026, 12, 26))).toBe(vn(2027, 12, 26));
     expect(nextPosThemeEnd('default', july)).toBeNull();
   });
@@ -55,11 +58,12 @@ describe('POS theme seasons', () => {
     expect(isThemeSeason('tet', vn(2028, 1, 26))).toBe(true);
   });
 
-  it('keeps a Tết theme picked in December until the end of the coming Tết', () => {
+  it('shows a Tết theme picked in December right away, until the end of the coming Tết', () => {
     const december = vn(2026, 12, 11);
     const end = nextPosThemeEnd('tet', december)!;
     expect(end).toBe(vn(2027, 2, 16));
-    expect(resolvePosTheme('tet', end, december)).toBe('default');
+    expect(resolvePosTheme('tet', end, december)).toBe('tet');
+    expect(resolvePosTheme('tet_lite', end, december)).toBe('tet_lite');
     expect(resolvePosTheme('tet', end, vn(2027, 2, 6))).toBe('tet');
     expect(resolvePosTheme('tet_lite', end, vn(2027, 2, 6))).toBe('tet_lite');
     expect(resolvePosTheme('tet', end, end)).toBe('default');

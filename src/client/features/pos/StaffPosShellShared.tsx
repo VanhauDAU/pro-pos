@@ -598,13 +598,10 @@ function StaffUserMenuPopup({
 export function StaffHeader({
   context,
   searchSlot,
-  actionsSlot,
   onOpenNotifications,
 }: {
   context: AuthContextResponse | undefined;
   searchSlot?: React.ReactNode;
-  /** Extra compact controls shown before the weather chip (e.g. festive music toggle). */
-  actionsSlot?: React.ReactNode;
   onOpenNotifications: () => void;
 }) {
   const { status } = useRealtime();
@@ -690,7 +687,6 @@ export function StaffHeader({
           </span>
         </div>
       </Tooltip>
-      {actionsSlot}
       <WeatherChip />
       {showQrBell ? (
         <button

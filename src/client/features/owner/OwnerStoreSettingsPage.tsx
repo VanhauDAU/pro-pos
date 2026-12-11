@@ -329,7 +329,11 @@ export function OwnerStoreSettingsPage() {
           wardName: ward?.name ?? null,
         }),
       });
-      await queryClient.invalidateQueries({ queryKey: ['owner-settings'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['owner-settings'] }),
+        // A POS opened in this browser picks up the new theme without waiting for realtime.
+        queryClient.invalidateQueries({ queryKey: ['pos-context'] }),
+      ]);
       messageApi.success('Đã lưu thông tin cửa hàng.');
     } catch (error) {
       messageApi.error(

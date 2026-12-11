@@ -3,7 +3,15 @@ import { useQuery } from '@tanstack/react-query';
 import type { PosStaffContext } from '@contracts/pos';
 import { isChristmasTheme, resolvePosTheme, type PosTheme } from '@contracts/pos-theme';
 import { apiRequest } from '@client/lib/api';
+import { MutedOutlined, SoundOutlined } from '@ant-design/icons';
+import { Tooltip } from 'antd';
 import { FestiveScene } from './PosFestive';
+import {
+  festiveMusic,
+  festiveTrackFor,
+  useFestiveMusic,
+  useFestiveMusicEnabled,
+} from './festive-music';
 
 export function usePosTheme(context: PosStaffContext | undefined): PosTheme {
   const currentContext =
@@ -39,5 +47,33 @@ export function posThemeShellClass(theme: PosTheme) {
  * so nothing sits over their own action buttons.
  */
 export function PosThemeOverlay({ theme, ground }: { theme: PosTheme; ground: boolean }) {
+  useFestiveMusic(theme);
   return <FestiveScene theme={theme} ground={ground} />;
+}
+
+/** Per-device on/off switch for the theme's soft background music. */
+export function FestiveMusicToggle({ theme }: { theme: PosTheme }) {
+  const enabled = useFestiveMusicEnabled();
+  if (!festiveTrackFor(theme)) return null;
+  const label = enabled ? 'Tắt nhạc nền' : 'Bật nhạc nền';
+  return (
+    <Tooltip title={label}>
+      <button
+        type="button"
+        className={`staff-pos-music-btn${enabled ? ' is-on' : ''}`}
+        aria-label={label}
+        aria-pressed={enabled}
+        onClick={() => festiveMusic.setEnabled(!enabled)}
+      >
+        {enabled ? <SoundOutlined /> : <MutedOutlined />}
+        {enabled ? (
+          <span className="staff-pos-music-btn__eq" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
+        ) : null}
+      </button>
+    </Tooltip>
+  );
 }

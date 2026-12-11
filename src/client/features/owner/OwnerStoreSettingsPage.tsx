@@ -34,6 +34,8 @@ import { useNavigate } from 'react-router';
 import type { AuthContextResponse } from '@contracts/auth';
 import type { BankAccountDto } from '@contracts/store';
 import { VIETNAM_PHONE_REGEX } from '@contracts/store';
+import { isChristmasTheme, resolvePosTheme, type PosTheme } from '@contracts/pos-theme';
+import { PosThemePicker } from './PosThemePicker';
 
 import { ApiError, apiRequest, jsonRequest } from '@client/lib/api';
 
@@ -55,7 +57,7 @@ interface Ward {
 }
 
 interface StoreSettings {
-  posTheme: 'default' | 'christmas';
+  posTheme: PosTheme;
   posThemeExpiresAt: number | null;
   id: string;
   name: string;
@@ -78,7 +80,7 @@ interface StoreSettings {
 }
 
 interface StoreFormValues {
-  posTheme: 'default' | 'christmas';
+  posTheme: PosTheme;
   name: string;
   phone: string;
   currency: string;
@@ -187,8 +189,8 @@ export function OwnerStoreSettingsPage() {
     setProvinceCode(data.provinceCode ?? undefined);
     form.setFieldsValue({
       posTheme:
-        data.posTheme === 'christmas' && (data.posThemeExpiresAt ?? 0) > Date.now()
-          ? 'christmas'
+        isChristmasTheme(data.posTheme) && (data.posThemeExpiresAt ?? 0) > Date.now()
+          ? data.posTheme
           : 'default',
       name: data.name,
       phone: normalizePhone(data.phone),
@@ -368,20 +370,18 @@ export function OwnerStoreSettingsPage() {
           <aside className="owner-store-settings-intro">
             <Typography.Title level={4}>Giao diện POS</Typography.Title>
             <Typography.Paragraph type="secondary">
-              Chọn mẫu giao diện dùng chung cho các máy POS của cửa hàng.
+              Chọn hiệu ứng dùng chung cho các máy POS của cửa hàng. Mỗi thẻ là bản xem trước trực
+              tiếp; chọn xong bấm Lưu để áp dụng.
             </Typography.Paragraph>
           </aside>
           <Card className="owner-store-settings-card">
-            <Form.Item
-              name="posTheme"
-              label="Mẫu giao diện"
-              extra="Mẫu Noel hiển thị từ 1–25/12 và tự trở về giao diện thường lúc 00:00 ngày 26/12 (giờ Việt Nam)."
-            >
-              <Select
-                options={[
-                  { value: 'default', label: 'Giao diện thường' },
-                  { value: 'christmas', label: 'Noel · tuyết rơi' },
-                ]}
+            <Form.Item name="posTheme" noStyle>
+              <PosThemePicker
+                activeTheme={resolvePosTheme(
+                  settings.data.posTheme,
+                  settings.data.posThemeExpiresAt,
+                  Date.now(),
+                )}
               />
             </Form.Item>
           </Card>

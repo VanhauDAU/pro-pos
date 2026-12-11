@@ -135,7 +135,7 @@ import { MobileAddDishTab } from './MobileAddDishTab';
 import { closedOrderExit, useClosedOrderExit } from './useClosedOrderExit';
 import { getPosCustomerAccess } from './pos-customer-access';
 import { PosAppSplash } from './PosAppSplash';
-import { PosThemeOverlay, usePosTheme } from './PosTheme';
+import { PosThemeOverlay, posThemeShellClass, usePosTheme } from './PosTheme';
 import { StaffDateTimeInput } from './StaffDateTimeInput';
 import { toast } from 'sonner';
 import type { CustomerSummary } from '@contracts/customer';
@@ -12919,17 +12919,13 @@ function StaffPosPortalReady({ bootstrap }: { bootstrap: AppBootstrapResponse })
   const paymentOrderId = isPayment ? location.pathname.split('/')[3] : undefined;
 
   return (
-    <ConfigProvider
-      theme={{
-        token: { colorPrimary: posTheme === 'christmas' ? '#b4232f' : BRAND, borderRadius: 8 },
-      }}
-    >
+    <ConfigProvider theme={{ token: { colorPrimary: BRAND, borderRadius: 8 } }}>
       <RealtimeProvider>
         <PosNotificationsProvider>
           <div
-            className={`staff-pos-shell${isFullScreen ? ' staff-pos-shell--editor' : ''}${posTheme === 'christmas' ? ' staff-pos-shell--christmas' : ''}`}
+            className={`staff-pos-shell${isFullScreen ? ' staff-pos-shell--editor' : ''}${posThemeShellClass(posTheme)}`}
           >
-            <PosThemeOverlay theme={posTheme} />
+            <PosThemeOverlay theme={posTheme} ground={!isFullScreen} />
             <PushNotificationControl csrfToken={auth.data.csrfToken} autoPrompt />
             {!isFullScreen ? (
               <StaffHeader

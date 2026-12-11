@@ -1,0 +1,159 @@
+/*
+ * Full festive skins (theme `christmas` / `tet`): palette + component styling.
+ * Activated by <html data-pos-skin="…"> while a POS shell shows a full festive theme, so antd
+ * portals (modals, drawers, dropdowns) are re-skinned too. The blue → skin colour mapping for the
+ * existing stylesheets is generated into pos-theme-skin.generated.css.
+ * Rule of thumb: keep text contrast ≥ 4.5:1 and decorate surfaces, never the content.
+ */
+
+html[data-pos-skin='christmas'] {
+  --skin-50: #fff5f3;
+  --skin-50-rgb: 255, 245, 243;
+  --skin-100: #fde4e1;
+  --skin-100-rgb: 253, 228, 225;
+  --skin-200: #f4c1bd;
+  --skin-200-rgb: 244, 193, 189;
+  --skin-300: #e58a85;
+  --skin-300-rgb: 229, 138, 133;
+  --skin-500: #c62f37;
+  --skin-500-rgb: 198, 47, 55;
+  --skin-700: #8e1b25;
+  --skin-700-rgb: 142, 27, 37;
+  /* Pine green and gold accents. */
+  --skin-accent: #1f7a4d;
+  --skin-accent-soft: #e7f3ec;
+  --skin-gold: #d4a23c;
+  --skin-page: #f9f6f1;
+  --skin-ribbon: repeating-linear-gradient(
+    135deg,
+    #c62f37 0 9px,
+    #ffffff 9px 13px,
+    #1f7a4d 13px 22px,
+    #ffffff 22px 26px
+  );
+  --skin-card-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-12 -12 24 24'%3E%3Cg fill='none' stroke='%23c62f37' stroke-width='1.3' stroke-linecap='round' opacity='.13'%3E%3Cg id='a'%3E%3Cpath d='M0 0V-10M-2.8-7.4L0-4.8L2.8-7.4'/%3E%3C/g%3E%3Cuse href='%23a' transform='rotate(60)'/%3E%3Cuse href='%23a' transform='rotate(120)'/%3E%3Cuse href='%23a' transform='rotate(180)'/%3E%3Cuse href='%23a' transform='rotate(240)'/%3E%3Cuse href='%23a' transform='rotate(300)'/%3E%3C/g%3E%3C/svg%3E");
+  --skin-available-border: #b7cbbd;
+  --pos-primary: var(--skin-500);
+}
+
+html[data-pos-skin='tet'] {
+  --skin-50: #fff6ef;
+  --skin-50-rgb: 255, 246, 239;
+  --skin-100: #ffe7d8;
+  --skin-100-rgb: 255, 231, 216;
+  --skin-200: #f6c4ab;
+  --skin-200-rgb: 246, 196, 171;
+  --skin-300: #ea8b6f;
+  --skin-300-rgb: 234, 139, 111;
+  --skin-500: #cf2e25;
+  --skin-500-rgb: 207, 46, 37;
+  --skin-700: #94170f;
+  --skin-700-rgb: 148, 23, 15;
+  /* Gold accents. */
+  --skin-accent: #d99a1e;
+  --skin-accent-soft: #fff4d6;
+  --skin-gold: #e3ac2f;
+  --skin-page: #fdf8f0;
+  --skin-ribbon: linear-gradient(90deg, #e3ac2f, #cf2e25 25%, #e3ac2f 50%, #cf2e25 75%, #e3ac2f);
+  --skin-card-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-10 -10 20 20'%3E%3Cg fill='%23e3ac2f' opacity='.22'%3E%3Cellipse cy='-5' rx='3.3' ry='4.6'/%3E%3Cellipse cy='-5' rx='3.3' ry='4.6' transform='rotate(72)'/%3E%3Cellipse cy='-5' rx='3.3' ry='4.6' transform='rotate(144)'/%3E%3Cellipse cy='-5' rx='3.3' ry='4.6' transform='rotate(216)'/%3E%3Cellipse cy='-5' rx='3.3' ry='4.6' transform='rotate(288)'/%3E%3C/g%3E%3Ccircle r='2' fill='%23cf2e25' opacity='.22'/%3E%3C/svg%3E");
+  --skin-available-border: #e2cf9f;
+  --pos-primary: var(--skin-500);
+}
+
+/* ---------- Page and header ---------- */
+
+html[data-pos-skin] .pos-festive-fall:not(.pos-festive--contained) {
+  background: var(--skin-page);
+}
+
+html[data-pos-skin] .staff-pos-header {
+  border-bottom-color: transparent;
+  background:
+    var(--skin-ribbon) left bottom / 100% 3px no-repeat,
+    linear-gradient(180deg, #ffffff 0%, var(--skin-page) 100%);
+  box-shadow: 0 2px 10px rgba(var(--skin-700-rgb), 0.06);
+}
+
+/* ---------- Buttons ---------- */
+
+html[data-pos-skin]
+  .ant-btn-color-primary.ant-btn-variant-solid:not(:disabled):not(.ant-btn-disabled) {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(0, 0, 0, 0.06));
+  box-shadow:
+    0 2px 8px rgba(var(--skin-500-rgb), 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.12);
+}
+
+html[data-pos-skin='tet']
+  .ant-btn-color-primary.ant-btn-variant-solid:not(:disabled):not(.ant-btn-disabled) {
+  box-shadow:
+    0 2px 8px rgba(var(--skin-500-rgb), 0.28),
+    inset 0 0 0 1px rgba(255, 214, 120, 0.75);
+}
+
+html[data-pos-skin] .ant-btn-color-primary.ant-btn-variant-solid:not(:disabled):hover {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.24), rgba(0, 0, 0, 0.02));
+}
+
+html[data-pos-skin] .ant-btn-variant-outlined.ant-btn-color-default:not(:disabled):hover,
+html[data-pos-skin] .ant-btn-variant-dashed.ant-btn-color-default:not(:disabled):hover {
+  background: var(--skin-50);
+}
+
+/* ---------- Table cards ---------- */
+
+html[data-pos-skin] .staff-table-card--occupied:not(.staff-table-card--paused) {
+  border-color: var(--skin-300);
+  background-color: var(--skin-50);
+  background-image: var(--skin-card-mark);
+  background-repeat: no-repeat;
+  background-position: right -10px bottom -12px;
+  background-size: 74px 74px;
+  box-shadow:
+    0 2px 10px rgba(var(--skin-500-rgb), 0.1),
+    inset 0 3px 0 var(--skin-accent);
+}
+
+html[data-pos-skin]
+  .staff-table-card--occupied:not(.staff-table-card--paused)
+  .staff-table-card__total {
+  color: var(--skin-700);
+}
+
+html[data-pos-skin] .staff-table-card--available {
+  border-color: var(--skin-available-border);
+}
+
+html[data-pos-skin] .staff-table-card--available:hover,
+html[data-pos-skin] .staff-table-card--takeaway-create:hover {
+  border-color: var(--skin-500) !important;
+  box-shadow: 0 4px 14px rgba(var(--skin-500-rgb), 0.14) !important;
+}
+
+/* ---------- Navigation: active states get a gold / pine underline ---------- */
+
+html[data-pos-skin] .staff-pos-bottom-nav button.is-active {
+  background: var(--skin-50);
+  color: var(--skin-500);
+  box-shadow: inset 0 -3px 0 var(--skin-accent);
+}
+
+html[data-pos-skin] .staff-status-tab.is-active::after {
+  background: linear-gradient(90deg, var(--skin-500), var(--skin-accent));
+}
+
+html[data-pos-skin] .staff-area-sidebar__item.is-active {
+  background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.14), rgba(0, 0, 0, 0.08));
+  box-shadow:
+    0 3px 10px rgba(var(--skin-500-rgb), 0.25),
+    inset 0 -2px 0 var(--skin-accent);
+}
+
+/* ---------- Inputs ---------- */
+
+html[data-pos-skin] .ant-input-affix-wrapper-focused,
+html[data-pos-skin] .ant-input:focus,
+html[data-pos-skin] .ant-input-outlined:focus-within {
+  box-shadow: 0 0 0 3px rgba(var(--skin-500-rgb), 0.12);
+}

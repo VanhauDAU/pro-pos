@@ -1,5 +1,5 @@
 import { AppError } from '@server/lib/app-error';
-import { isChristmasTheme, nextChristmasThemeEnd, type PosTheme } from '@contracts/pos-theme';
+import { nextPosThemeEnd, type PosTheme } from '@contracts/pos-theme';
 import { StoreRepository } from '@server/repositories/store-repository';
 import { AuditRepository, type AuditContext } from '@server/repositories/audit-repository';
 import type { BankAccountDto, BankAccountInput, StorePrintSettings } from '@contracts/store';
@@ -252,7 +252,7 @@ export class StoreService {
       ...(input.posTheme === undefined
         ? {}
         : {
-            posThemeExpiresAt: isChristmasTheme(input.posTheme) ? nextChristmasThemeEnd(now) : null,
+            posThemeExpiresAt: nextPosThemeEnd(input.posTheme, now),
           }),
       now,
       configChange: this.configChange(input.storeId, now, input.auditContext),

@@ -134,6 +134,7 @@ import { MobileProductRow } from './MobileProductRow';
 import { MobileAddDishTab } from './MobileAddDishTab';
 import { closedOrderExit, useClosedOrderExit } from './useClosedOrderExit';
 import { getPosCustomerAccess } from './pos-customer-access';
+import { posThemePrimaryColor } from '@contracts/pos-theme';
 import { PosAppSplash } from './PosAppSplash';
 import { FestiveMusicToggle, PosThemeOverlay, posThemeShellClass, usePosTheme } from './PosTheme';
 import { StaffDateTimeInput } from './StaffDateTimeInput';
@@ -1956,7 +1957,7 @@ function MorePage({ auth }: { auth: AuthContextResponse }) {
                     height: 44,
                     borderRadius: 10,
                     background: '#eff6ff',
-                    color: '#0975f7',
+                    color: 'var(--pos-primary, #0975f7)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -2042,7 +2043,7 @@ function MorePage({ auth }: { auth: AuthContextResponse }) {
                     height: 44,
                     borderRadius: 10,
                     background: '#eff6ff',
-                    color: '#0975f7',
+                    color: 'var(--pos-primary, #0975f7)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -3752,7 +3753,7 @@ function OrderItemDetailModal({
               {item.productType === 'WEIGHT' ? `Tổng trọng lượng:` : 'Số lượng:'}
             </span>
             {item.productType === 'WEIGHT' ? (
-              <span style={{ fontSize: 16, fontWeight: 700, color: '#0877ee' }}>
+              <span style={{ fontSize: 16, fontWeight: 700, color: 'var(--pos-primary, #0877ee)' }}>
                 {(itemQuantityMilli / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 3 })}{' '}
                 {getWeightUnit(item.unitName)}
               </span>
@@ -8608,7 +8609,11 @@ function OrderEditor({
                     type="dashed"
                     icon={<PlusOutlined />}
                     onClick={() => setQuickAddOpen(true)}
-                    style={{ borderColor: '#0975f7', color: '#0975f7', fontWeight: 600 }}
+                    style={{
+                      borderColor: 'var(--pos-primary, #0975f7)',
+                      color: 'var(--pos-primary, #0975f7)',
+                      fontWeight: 600,
+                    }}
                   >
                     Thêm nhanh
                   </Button>
@@ -10280,7 +10285,8 @@ function OrderEditor({
                     borderRadius: 12,
                     fontSize: 12,
                     background: deleteItemReason === tag ? '#e6f4ff' : undefined,
-                    borderColor: deleteItemReason === tag ? '#1677ff' : undefined,
+                    borderColor:
+                      deleteItemReason === tag ? 'var(--pos-primary, #1677ff)' : undefined,
                   }}
                 >
                   {tag}
@@ -10347,7 +10353,8 @@ function OrderEditor({
                     borderRadius: 12,
                     fontSize: 12,
                     background: deleteTimeReason === tag ? '#e6f4ff' : undefined,
-                    borderColor: deleteTimeReason === tag ? '#1677ff' : undefined,
+                    borderColor:
+                      deleteTimeReason === tag ? 'var(--pos-primary, #1677ff)' : undefined,
                   }}
                 >
                   {tag}
@@ -10416,7 +10423,7 @@ function OrderEditor({
                     borderRadius: 12,
                     fontSize: 12,
                     background: cancelReason === tag ? '#e6f4ff' : undefined,
-                    borderColor: cancelReason === tag ? '#1677ff' : undefined,
+                    borderColor: cancelReason === tag ? 'var(--pos-primary, #1677ff)' : undefined,
                   }}
                 >
                   {tag}
@@ -11174,13 +11181,13 @@ const PAYMENT_METHODS: PaymentMethodItem[] = [
     label: 'Chuyển khoản',
     backendMethod: 'BANK_TRANSFER',
     allocationMethod: 'BANK_TRANSFER',
-    icon: <CreditCardOutlined style={{ fontSize: 24, color: '#0877ee' }} />,
+    icon: <CreditCardOutlined style={{ fontSize: 24, color: 'var(--pos-primary, #0877ee)' }} />,
   },
   {
     key: 'DEBT',
     label: 'Ghi nợ - Thanh toán sau',
     backendMethod: 'BANK_TRANSFER',
-    icon: <HistoryOutlined style={{ fontSize: 26, color: '#0877ee' }} />,
+    icon: <HistoryOutlined style={{ fontSize: 26, color: 'var(--pos-primary, #0877ee)' }} />,
   },
 ];
 
@@ -12134,7 +12141,7 @@ function PaymentPage({
         <div className="payment-vietqr-card payment-vietqr-card--hero">
           <div className="payment-vietqr-bank-header">
             <span className="payment-vietqr-bank-tag">
-              <BankOutlined style={{ color: '#0975f7', fontSize: 16 }} />
+              <BankOutlined style={{ color: 'var(--pos-primary, #0975f7)', fontSize: 16 }} />
               <span>
                 {selectedBankAccount.bankName || selectedBankAccount.bankCode || 'Ngân hàng'}
                 {selectedBankAccount.accountNumber ? ` · ${selectedBankAccount.accountNumber}` : ''}
@@ -12571,7 +12578,7 @@ function PaymentPage({
         open={qrModalOpen}
         title={
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <QrcodeOutlined style={{ color: '#0877ee', fontSize: 18 }} />
+            <QrcodeOutlined style={{ color: 'var(--pos-primary, #0877ee)', fontSize: 18 }} />
             <span>Mã QR Chuyển khoản - {quote.data?.order.tableName || 'Đơn hàng'}</span>
           </div>
         }
@@ -12599,7 +12606,14 @@ function PaymentPage({
                   border: '1px solid #e2e8f0',
                 }}
               />
-              <div style={{ marginTop: 14, fontSize: 18, fontWeight: 800, color: '#0877ee' }}>
+              <div
+                style={{
+                  marginTop: 14,
+                  fontSize: 18,
+                  fontWeight: 800,
+                  color: 'var(--pos-primary, #0877ee)',
+                }}
+              >
                 {formatMoney(totalVnd)}
               </div>
               <div style={{ marginTop: 4, color: '#64748b', fontSize: 13 }}>
@@ -12919,7 +12933,9 @@ function StaffPosPortalReady({ bootstrap }: { bootstrap: AppBootstrapResponse })
   const paymentOrderId = isPayment ? location.pathname.split('/')[3] : undefined;
 
   return (
-    <ConfigProvider theme={{ token: { colorPrimary: BRAND, borderRadius: 8 } }}>
+    <ConfigProvider
+      theme={{ token: { colorPrimary: posThemePrimaryColor(posTheme, BRAND), borderRadius: 8 } }}
+    >
       <RealtimeProvider>
         <PosNotificationsProvider>
           <div

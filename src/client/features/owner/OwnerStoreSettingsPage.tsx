@@ -34,7 +34,7 @@ import { useNavigate } from 'react-router';
 import type { AuthContextResponse } from '@contracts/auth';
 import type { BankAccountDto } from '@contracts/store';
 import { VIETNAM_PHONE_REGEX } from '@contracts/store';
-import { isChristmasTheme, resolvePosTheme, type PosTheme } from '@contracts/pos-theme';
+import { isFestiveTheme, resolvePosTheme, type PosTheme } from '@contracts/pos-theme';
 import { PosThemePicker } from './PosThemePicker';
 
 import { ApiError, apiRequest, jsonRequest } from '@client/lib/api';
@@ -189,7 +189,7 @@ export function OwnerStoreSettingsPage() {
     setProvinceCode(data.provinceCode ?? undefined);
     form.setFieldsValue({
       posTheme:
-        isChristmasTheme(data.posTheme) && (data.posThemeExpiresAt ?? 0) > Date.now()
+        isFestiveTheme(data.posTheme) && (data.posThemeExpiresAt ?? 0) > Date.now()
           ? data.posTheme
           : 'default',
       name: data.name,

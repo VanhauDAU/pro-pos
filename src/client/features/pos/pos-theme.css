@@ -21,6 +21,35 @@
   contain: layout paint;
 }
 
+/*
+ * Falling snow / blossoms live behind the page: z-index -1 paints below every in-flow box, so
+ * cards, rows and text always stay on top. The page background moves onto this layer (the
+ * shell and the areas page become transparent) so flakes still show in the gaps.
+ */
+.pos-festive-fall {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+  background: #f8fafc;
+}
+
+.pos-festive-fall.pos-festive--contained {
+  position: absolute;
+  z-index: 0;
+  background: none;
+  contain: layout paint;
+}
+
+.staff-pos-shell--festive,
+.staff-pos-shell--festive:not(.staff-pos-shell--editor) .staff-pos-main,
+.staff-pos-shell--festive:not(.staff-pos-shell--editor) .staff-areas-page,
+.staff-pos-shell--festive:not(.staff-pos-shell--editor) .staff-area-content {
+  background: transparent;
+}
+
 /* ---------- Snowfall ---------- */
 
 .pos-snow {
@@ -448,7 +477,8 @@
 
 /* ---------- Shell: snow resting on the bottom navigation ---------- */
 
-.staff-pos-shell--festive .staff-pos-bottom-nav::before {
+.staff-pos-shell--christmas .staff-pos-bottom-nav::before,
+.staff-pos-shell--christmas_lite .staff-pos-bottom-nav::before {
   content: '';
   position: absolute;
   top: -6px;
@@ -486,7 +516,7 @@
 }
 
 @media (max-width: 600px) {
-  .pos-festive:not(.pos-festive--contained) .pos-snow__column--extra {
+  .pos-festive-fall:not(.pos-festive--contained) .pos-snow__column--extra {
     display: none;
   }
 }
@@ -541,7 +571,7 @@
   }
 }
 
-/* ---------- Festive music toggle (header) ---------- */
+/* ---------- Festive tap-sound toggle (header) ---------- */
 
 .staff-pos-music-btn {
   position: relative;
@@ -573,47 +603,4 @@
 .staff-pos-music-btn:focus-visible {
   outline: 3px solid #0759b0;
   outline-offset: 2px;
-}
-
-.staff-pos-music-btn__eq {
-  position: absolute;
-  right: 4px;
-  bottom: 5px;
-  display: flex;
-  align-items: flex-end;
-  gap: 1px;
-  height: 7px;
-}
-
-.staff-pos-music-btn__eq i {
-  width: 2px;
-  height: 100%;
-  border-radius: 1px;
-  background: currentColor;
-  transform-origin: bottom;
-  animation: pos-music-eq 1.1s ease-in-out infinite;
-}
-
-.staff-pos-music-btn__eq i:nth-child(2) {
-  animation-delay: -0.35s;
-}
-
-.staff-pos-music-btn__eq i:nth-child(3) {
-  animation-delay: -0.7s;
-}
-
-@keyframes pos-music-eq {
-  0%,
-  100% {
-    transform: scaleY(0.35);
-  }
-  50% {
-    transform: scaleY(1);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .staff-pos-music-btn__eq i {
-    animation: none;
-  }
 }

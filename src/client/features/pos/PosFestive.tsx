@@ -1,6 +1,8 @@
 import { useId, type CSSProperties } from 'react';
-import type { PosTheme } from '@contracts/pos-theme';
+import { posThemeOccasion, type PosTheme } from '@contracts/pos-theme';
+import { ApricotPot, BanhChungLiXi, Fireworks, HangingLanterns } from './PosTetDecor';
 import './pos-theme.css';
+import './pos-theme-tet.css';
 
 /*
  * Christmas decorations for the staff POS, drawn with inline SVG and animated with CSS only
@@ -47,39 +49,64 @@ const FLAKES: Flake[] = (() => {
   });
 })();
 
-export function Snowfall({ count, contained = false }: { count: number; contained?: boolean }) {
+const BLOSSOM_KINDS = ['pos-petal--mai', 'pos-petal--dao', 'pos-petal--mai-petal'] as const;
+
+function flakeLook(flake: Flake, index: number, variant: 'snow' | 'blossom') {
+  if (variant === 'snow') {
+    return { className: flake.crystal ? 'pos-snow__crystal' : 'pos-snow__dot', size: flake.size };
+  }
+  const kind = BLOSSOM_KINDS[index % BLOSSOM_KINDS.length]!;
+  return {
+    className: `pos-petal ${kind}`,
+    size: kind === 'pos-petal--mai' ? 10 + (flake.size % 4) : 7 + (flake.size % 4),
+  };
+}
+
+export function Snowfall({
+  count,
+  contained = false,
+  variant = 'snow',
+}: {
+  count: number;
+  contained?: boolean;
+  /** `blossom`: apricot flowers and peach petals tumbling down instead of snow. */
+  variant?: 'snow' | 'blossom';
+}) {
   const scale = contained ? 0.55 : 1;
   return (
-    <div className="pos-snow">
-      {FLAKES.slice(0, count).map((flake, index) => (
-        <span
-          key={index}
-          className={`pos-snow__column${index >= count * 0.6 ? ' pos-snow__column--extra' : ''}`}
-          style={
-            {
-              left: `${flake.x}%`,
-              '--fall': `${flake.duration * (contained ? 0.55 : 1)}s`,
-              '--fall-delay': `${flake.delay * (contained ? 0.55 : 1)}s`,
-              '--flake-o': flake.opacity,
-            } as CSSProperties
-          }
-        >
+    <div className={`pos-snow pos-snow--${variant}`}>
+      {FLAKES.slice(0, count).map((flake, index) => {
+        const look = flakeLook(flake, index, variant);
+        return (
           <span
-            className="pos-snow__sway"
+            key={index}
+            className={`pos-snow__column${index >= count * 0.6 ? ' pos-snow__column--extra' : ''}`}
             style={
               {
-                '--sway': `${flake.sway * scale}px`,
-                '--sway-time': `${flake.swayDuration}s`,
+                left: `${flake.x}%`,
+                '--fall': `${flake.duration * (contained ? 0.55 : 1)}s`,
+                '--fall-delay': `${flake.delay * (contained ? 0.55 : 1)}s`,
+                '--flake-o': flake.opacity,
               } as CSSProperties
             }
           >
-            <i
-              className={flake.crystal ? 'pos-snow__crystal' : 'pos-snow__dot'}
-              style={{ width: flake.size * scale, height: flake.size * scale }}
-            />
+            <span
+              className="pos-snow__sway"
+              style={
+                {
+                  '--sway': `${flake.sway * scale}px`,
+                  '--sway-time': `${flake.swayDuration}s`,
+                } as CSSProperties
+              }
+            >
+              <i
+                className={look.className}
+                style={{ width: look.size * scale, height: look.size * scale }}
+              />
+            </span>
           </span>
-        </span>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -236,26 +263,56 @@ export function FestiveScene({
   contained = false,
 }: {
   theme: PosTheme;
-  /** Sit the tree and Santa on top of the bottom navigation bar. */
+  /** Put the ground pieces (tree & Santa / apricot pot & bánh chưng) on the bottom bar. */
   ground: boolean;
   contained?: boolean;
 }) {
-  if (theme === 'default') return null;
-  const full = theme === 'christmas';
+  const occasion = posThemeOccasion(theme);
+  if (!occasion) return null;
+  const full = theme === 'christmas' || theme === 'tet';
+  const tet = occasion === 'tet';
+  const modifiers = `pos-festive--${occasion} pos-festive--${full ? 'full' : 'lite'}${contained ? ' pos-festive--contained' : ''}`;
+  const flakeCount = tet
+    ? contained
+      ? full
+        ? 10
+        : 6
+      : full
+        ? 18
+        : 11
+    : contained
+      ? full
+        ? 16
+        : 9
+      : full
+        ? 28
+        : 16;
   return (
-    <div
-      className={`pos-festive pos-festive--${full ? 'full' : 'lite'}${contained ? ' pos-festive--contained' : ''}`}
-      aria-hidden="true"
-    >
-      <Snowfall count={contained ? (full ? 16 : 9) : full ? 28 : 16} contained={contained} />
-      <StringLights />
-      {full && ground ? (
-        <div className="pos-festive__ground">
-          <ReindeerSleigh />
-          <ChristmasTree />
-          <SantaClaus />
-        </div>
-      ) : null}
-    </div>
+    <>
+      {/* Falling layer sits behind page content, so flakes never cover table cards or text. */}
+      <div className={`pos-festive-fall ${modifiers}`} aria-hidden="true">
+        <Snowfall count={flakeCount} contained={contained} variant={tet ? 'blossom' : 'snow'} />
+        {tet && full && ground ? <Fireworks /> : null}
+      </div>
+      <div className={`pos-festive ${modifiers}`} aria-hidden="true">
+        {tet ? <HangingLanterns /> : <StringLights />}
+        {full && ground ? (
+          <div className="pos-festive__ground">
+            {tet ? (
+              <>
+                <ApricotPot />
+                <BanhChungLiXi />
+              </>
+            ) : (
+              <>
+                <ReindeerSleigh />
+                <ChristmasTree />
+                <SantaClaus />
+              </>
+            )}
+          </div>
+        ) : null}
+      </div>
+    </>
   );
 }

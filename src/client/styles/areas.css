@@ -1269,15 +1269,6 @@ body,
   background: #dbeafe;
 }
 
-.staff-product-card__visual img.is-loaded {
-  opacity: 1;
-}
-
-.staff-product-grid button:hover .staff-product-card__visual.has-image img.is-loaded {
-  transform: scale(1.08);
-  filter: drop-shadow(0 6px 14px rgba(15, 23, 42, 0.14));
-}
-
 .staff-cart-tabs button.is-active {
   color: #0877ee;
   border-bottom-color: #0877ee;

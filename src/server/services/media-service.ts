@@ -1,8 +1,12 @@
 import { AppError } from '@server/lib/app-error';
-import { MediaRepository } from '@server/repositories/media-repository';
+import { MediaRepository, posThumbnailObjectKey } from '@server/repositories/media-repository';
 import { AuditRepository, type AuditContext } from '@server/repositories/audit-repository';
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const POS_THUMBNAIL_MAX_SIDE = 256;
+const POS_THUMBNAIL_MIN_SOURCE_BYTES = 8 * 1024;
+
+type WaitUntil = (promise: Promise<unknown>) => void;
 
 function detectMimeTypeForUrl(bytes: Uint8Array, headerContentType?: string | null): string {
   if (
@@ -198,6 +202,7 @@ export class MediaService {
     actorId: string;
     file: File;
     auditContext?: AuditContext;
+    preparePosThumbnail?: WaitUntil;
   }) {
     if (input.file.size <= 0 || input.file.size > MAX_IMAGE_BYTES) {
       throw new AppError('MEDIA_SIZE_INVALID', 'Ảnh phải có dung lượng từ 1 byte đến 5 MB.', 422);
@@ -237,37 +242,121 @@ export class MediaService {
         now: Date.now(),
       });
     }
+    if (input.preparePosThumbnail && body.byteLength > POS_THUMBNAIL_MIN_SOURCE_BYTES) {
+      input.preparePosThumbnail(
+        this.transformPosThumbnail(input.file.stream(), id).then((thumbnail) => {
+          if (thumbnail) return this.savePosThumbnail(input.storeId, id, objectKey, thumbnail);
+        }),
+      );
+    }
     return result;
   }
 
-  async get(storeId: string, mediaId: string) {
+  private async getActiveMedia(storeId: string, mediaId: string) {
     const media = await this.repository.find(storeId, mediaId);
     if (!media || media.status !== 'ACTIVE') {
       throw new AppError('MEDIA_NOT_FOUND', 'Không tìm thấy ảnh.', 404);
     }
-    const object = await this.env.MEDIA.get(media.object_key);
+    return media;
+  }
+
+  private async getObject(objectKey: string) {
+    const object = await this.env.MEDIA.get(objectKey);
     if (!object) throw new AppError('MEDIA_NOT_FOUND', 'Không tìm thấy ảnh.', 404);
+    return object;
+  }
+
+  async get(storeId: string, mediaId: string) {
+    const media = await this.getActiveMedia(storeId, mediaId);
+    const object = await this.getObject(media.object_key);
     return { media, object };
   }
 
-  async remove(storeId: string, mediaId: string, auditContext?: AuditContext) {
-    const media = await this.repository.find(storeId, mediaId);
-    if (!media || media.status !== 'ACTIVE') {
-      throw new AppError('MEDIA_NOT_FOUND', 'Không tìm thấy ảnh.', 404);
+  async getPosThumbnail(storeId: string, mediaId: string, waitUntil: WaitUntil) {
+    const media = await this.getActiveMedia(storeId, mediaId);
+    const key = media.object_key;
+    const isSmall = media.byte_size <= POS_THUMBNAIL_MIN_SOURCE_BYTES;
+
+    if (!isSmall && this.env.IMAGES) {
+      const cached = await this.env.MEDIA.get(posThumbnailObjectKey(key)).catch(() => null);
+      if (cached) {
+        return { body: cached.body, contentType: 'image/webp', byteSize: cached.size, fresh: true };
+      }
+
+      const original = await this.getObject(key);
+      const thumbnail = await this.transformPosThumbnail(original.body, mediaId);
+      if (thumbnail) {
+        waitUntil(this.savePosThumbnail(storeId, mediaId, key, thumbnail));
+        return {
+          body: thumbnail,
+          contentType: 'image/webp',
+          byteSize: thumbnail.byteLength,
+          fresh: true,
+        };
+      }
     }
+
+    const original = await this.getObject(key);
+    return {
+      body: original.body,
+      contentType: media.mime_type,
+      byteSize: original.size,
+      fresh: isSmall,
+    };
+  }
+
+  private async transformPosThumbnail(body: ReadableStream<Uint8Array>, mediaId: string) {
+    try {
+      const thumbnail = await this.env.IMAGES.input(body)
+        .transform({
+          width: POS_THUMBNAIL_MAX_SIDE,
+          height: POS_THUMBNAIL_MAX_SIDE,
+          fit: 'scale-down',
+        })
+        .output({ format: 'image/webp', quality: 75, anim: false });
+      return await thumbnail.response().arrayBuffer();
+    } catch (error) {
+      console.warn('POS thumbnail transform failed', mediaId, error);
+      return null;
+    }
+  }
+
+  private async savePosThumbnail(
+    storeId: string,
+    mediaId: string,
+    key: string,
+    thumbnail: ArrayBuffer,
+  ) {
+    const thumbnailKey = posThumbnailObjectKey(key);
+    try {
+      await this.env.MEDIA.put(thumbnailKey, thumbnail, {
+        httpMetadata: { contentType: 'image/webp' },
+      });
+      // A deletion may have raced with the background write.
+      const media = await this.repository.find(storeId, mediaId);
+      if (media?.status !== 'ACTIVE') await this.env.MEDIA.delete(thumbnailKey);
+    } catch (error) {
+      console.warn('POS thumbnail persistence failed', mediaId, error);
+    }
+  }
+
+  async remove(storeId: string, mediaId: string, auditContext?: AuditContext) {
+    const media = await this.getActiveMedia(storeId, mediaId);
     await this.repository.markDeleted(storeId, mediaId, Date.now());
-    await this.env.MEDIA.delete(media.object_key).catch((error) => {
-      console.warn(
-        JSON.stringify({
-          level: 'warn',
-          message: 'media object delete deferred to maintenance',
-          storeId,
-          mediaId,
-          objectKey: media.object_key,
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
-    });
+    await this.env.MEDIA.delete([media.object_key, posThumbnailObjectKey(media.object_key)]).catch(
+      (error) => {
+        console.warn(
+          JSON.stringify({
+            level: 'warn',
+            message: 'media object delete deferred to maintenance',
+            storeId,
+            mediaId,
+            objectKey: media.object_key,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      },
+    );
     const result = { mediaId, deleted: true };
     if (auditContext) {
       await new AuditRepository(this.env.DB).record({

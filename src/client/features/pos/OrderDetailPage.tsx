@@ -53,6 +53,7 @@ import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router';
 
 import type { AuthContextResponse } from '@contracts/auth';
+import { posThumbnailUrl } from '@contracts/media';
 import type { OrderDetailDto, OrderItemDetail } from '@contracts/order-detail';
 import type { StorePrintSettings } from '@contracts/store';
 import { calculateTimePrice } from '@domain/pricing/engine';
@@ -197,8 +198,10 @@ function OrderDetailMobileItemsList({ items }: { items: OrderItemDetail[] }) {
               <div className="order-detail-mobile-item-thumb">
                 {it.mediaId ? (
                   <img
-                    src={`/api/v1/media/${it.mediaId}`}
+                    src={posThumbnailUrl(it.mediaId)}
                     alt=""
+                    loading="lazy"
+                    decoding="async"
                     className="order-detail-mobile-item-img"
                   />
                 ) : it.avatarColor ? (
@@ -783,8 +786,10 @@ export function OrderDetailPage({
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               {row.mediaId ? (
                 <img
-                  src={`/api/v1/media/${row.mediaId}`}
+                  src={posThumbnailUrl(row.mediaId)}
                   alt=""
+                  loading="lazy"
+                  decoding="async"
                   style={{ width: 28, height: 28, borderRadius: 4, objectFit: 'cover' }}
                 />
               ) : row.avatarColor ? (

@@ -1,3 +1,9 @@
+import { POS_THUMBNAIL_SEGMENT } from '@contracts/media';
+
+export function posThumbnailObjectKey(originalKey: string) {
+  return `${originalKey}.${POS_THUMBNAIL_SEGMENT}.webp`;
+}
+
 export interface MediaRow {
   id: string;
   store_id: string;

@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 
+import { POS_THUMBNAIL_SEGMENT } from '@contracts/media';
 import { AppError } from '@server/lib/app-error';
 import { success } from '@server/lib/response';
 import { requireActor, requirePermission } from '@server/middleware/authorization';
@@ -8,6 +9,24 @@ import type { AppEnv } from '@server/types';
 
 const mediaRoutes = new Hono<AppEnv>();
 mediaRoutes.use('*', requireActor('OWNER', 'EMPLOYEE'));
+
+mediaRoutes.get(`/:mediaId/${POS_THUMBNAIL_SEGMENT}`, async (c) => {
+  const thumbnail = await new MediaService(c.env).getPosThumbnail(
+    c.get('actor').storeId!,
+    c.req.param('mediaId'),
+    (promise) => c.executionCtx.waitUntil(promise),
+  );
+  return new Response(thumbnail.body, {
+    headers: {
+      'Content-Type': thumbnail.contentType,
+      'Content-Length': String(thumbnail.byteSize),
+      'Cache-Control': thumbnail.fresh
+        ? 'private, max-age=86400, immutable'
+        : 'private, max-age=60',
+      Vary: 'Cookie',
+    },
+  });
+});
 
 mediaRoutes.get('/:mediaId', async (c) => {
   const storeId = c.get('actor').storeId!;
@@ -61,6 +80,9 @@ mediaRoutes.post(
         storeId: actor.storeId!,
         actorId: actor.id,
         file,
+        ...(form.get('purpose') === 'product' && c.env.IMAGES
+          ? { preparePosThumbnail: (promise) => c.executionCtx.waitUntil(promise) }
+          : {}),
         auditContext: {
           actorUserId: actor.id,
           actorSessionId: c.get('sessionId'),

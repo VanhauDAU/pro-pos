@@ -29,6 +29,7 @@ import { PushNotificationControl } from '@client/features/pwa/PushNotificationCo
 
 import { posThemePrimaryColor } from '@contracts/pos-theme';
 import { PosAppSplash } from './PosAppSplash';
+import { posCatalogQueryOptions } from './pos-catalog-query';
 import { PosThemeOverlay, posThemeShellClass, usePosTheme } from './PosTheme';
 import { useLongPress } from './useLongPress';
 import {
@@ -816,11 +817,7 @@ function AreasPage() {
       cancelIdleCallback?: (id: number) => void;
     };
     const warmCatalog = () => {
-      void queryClient.prefetchQuery({
-        queryKey: ['pos-catalog'],
-        queryFn: ({ signal }) => apiRequest<unknown[]>('/api/v1/pos/catalog', { signal }),
-        staleTime: 15 * 60_000,
-      });
+      void queryClient.prefetchQuery(posCatalogQueryOptions);
     };
     if (idleWindow.requestIdleCallback) {
       const id = idleWindow.requestIdleCallback(warmCatalog, { timeout: 3_000 });

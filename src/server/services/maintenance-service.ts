@@ -5,6 +5,7 @@ import {
   MaintenanceRepository,
   type MaintenanceCleanupResult,
 } from '@server/repositories/maintenance-repository';
+import { posThumbnailObjectKey } from '@server/repositories/media-repository';
 import type { AppEnv } from '@server/types';
 
 export class MaintenanceService {
@@ -30,11 +31,14 @@ export class MaintenanceService {
 
     for (const candidate of candidates) {
       try {
+        const objectKeys = [candidate.objectKey, posThumbnailObjectKey(candidate.objectKey)];
         // R2 delete is idempotent. Verify absence before dropping the only retry metadata in D1.
         // eslint-disable-next-line no-await-in-loop -- bounded maintenance retries are intentional.
-        await this.env.MEDIA.delete(candidate.objectKey);
+        await this.env.MEDIA.delete(objectKeys);
         // eslint-disable-next-line no-await-in-loop -- verify each object before deleting its tombstone.
-        if (await this.env.MEDIA.head(candidate.objectKey)) continue;
+        if ((await Promise.all(objectKeys.map((key) => this.env.MEDIA.head(key)))).some(Boolean)) {
+          continue;
+        }
         // eslint-disable-next-line no-await-in-loop -- D1 row is removed only after R2 confirms absence.
         deletedMediaRows += await this.repository.deleteMediaTombstone(
           candidate.id,

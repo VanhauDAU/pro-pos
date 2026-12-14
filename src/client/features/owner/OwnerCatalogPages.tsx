@@ -52,6 +52,7 @@ import type { ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 
 import type { AuthContextResponse } from '@contracts/auth';
+import { posThumbnailUrl } from '@contracts/media';
 import { CameraCaptureModal } from '@client/components/CameraCaptureModal';
 import { ImageCropperModal } from '@client/components/ImageCropperModal';
 import { ImageUrlModal } from '@client/components/ImageUrlModal';
@@ -279,14 +280,14 @@ function ProductAvatar({
   product: Pick<ProductSummary, 'name' | 'avatarColor' | 'avatarType' | 'mediaId'>;
   size?: number;
 }) {
-  const isImage = product.avatarType === 'IMAGE' && Boolean(product.mediaId);
+  const mediaId = product.avatarType === 'IMAGE' ? product.mediaId : null;
   return (
     <Avatar
       shape="square"
       size={size}
-      src={isImage ? `/api/v1/media/${product.mediaId}` : undefined}
+      src={mediaId ? posThumbnailUrl(mediaId) : undefined}
       style={{
-        background: product.avatarColor || (isImage ? '#ffffff' : '#f8fafc'),
+        background: product.avatarColor || (mediaId ? '#ffffff' : '#f8fafc'),
         color: '#172235',
         fontWeight: 700,
         borderRadius: 8,
@@ -1444,6 +1445,7 @@ export function OwnerProductFormPage({
       }
       const body = new FormData();
       body.append('file', upload);
+      body.append('purpose', 'product');
       const response = await fetch('/api/v1/media', {
         method: 'POST',
         credentials: 'include',

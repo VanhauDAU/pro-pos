@@ -107,6 +107,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 
 import type { AuthContextResponse } from '@contracts/auth';
 import type { AppBootstrapResponse } from '@contracts/app-bootstrap';
+import { posThumbnailUrl } from '@contracts/media';
 import type {
   OrderCallBatchDto,
   OrderCallBatchPageDto,
@@ -137,6 +138,12 @@ import { runIdempotentAction } from './idempotent-action';
 import { quickCashAmounts } from './quick-cash';
 import { isCustomVariantName } from './variant-name';
 import { getPosCustomerAccess } from './pos-customer-access';
+import { PickerProductImage } from './PickerProductImage';
+import {
+  posCatalogQueryOptions,
+  type CatalogProduct,
+  type CatalogVariant,
+} from './pos-catalog-query';
 import { posThemePrimaryColor } from '@contracts/pos-theme';
 import { PosAppSplash } from './PosAppSplash';
 import { PosThemeOverlay, posThemeShellClass, usePosTheme } from './PosTheme';
@@ -419,28 +426,6 @@ function categoryIcon(name: string): ReactNode {
 type StaffContext = PosStaffContext;
 
 type PosTable = PosOverviewTable;
-
-interface CatalogVariant {
-  id: string;
-  name: string;
-  salePriceVnd: number | null;
-  promptPrice: 0 | 1;
-  mediaId?: string | null;
-}
-
-interface CatalogProduct {
-  productId: string;
-  productName: string;
-  productType: 'QUANTITY' | 'WEIGHT';
-  avatarType: 'COLOR' | 'IMAGE';
-  avatarColor: string | null;
-  mediaId: string | null;
-  categoryId: string | null;
-  categoryName: string | null;
-  unitName: string | null;
-  isPopular: boolean;
-  variants: CatalogVariant[];
-}
 
 interface OrderQuote {
   order: {
@@ -933,8 +918,11 @@ function calculateLineTotal(unitPriceVnd: number, quantityMilli: number) {
   return Math.round((unitPriceVnd * quantityMilli) / 1000);
 }
 
+const MONEY_FORMATTER = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' });
+const DECIMAL_FORMATTER = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 3 });
+
 function formatMoney(value: number) {
-  return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(value);
+  return MONEY_FORMATTER.format(value);
 }
 
 function ItemDiscountDetail({
@@ -975,7 +963,7 @@ function calculateDiscountAmount(
 }
 
 function formatDecimal(value: number) {
-  return new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 3 }).format(value);
+  return DECIMAL_FORMATTER.format(value);
 }
 
 function getWeightUnit(unitName: string | null | undefined): string {
@@ -1159,8 +1147,8 @@ function mutationHeaders(csrfToken: string) {
   return { 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID() };
 }
 
-/** Product images fetched eagerly at high priority: roughly the first screen of the picker. */
-const PRIORITY_PRODUCT_IMAGES = 8;
+const DESKTOP_PRIORITY_PRODUCT_IMAGES = 8;
+const MOBILE_PRIORITY_PRODUCT_IMAGES = 4;
 
 /** POST through `runIdempotentAction`, so a re-tap after a lost response is not applied twice. */
 function idempotentJsonRequest<T>(
@@ -3647,8 +3635,9 @@ function OrderItemDetailModal({
                 >
                   {effectiveAvatarMediaId ? (
                     <img
-                      src={`/api/v1/media/${effectiveAvatarMediaId}`}
+                      src={posThumbnailUrl(effectiveAvatarMediaId)}
                       alt={item.productName}
+                      decoding="async"
                       className="staff-item-modal__avatar-img"
                     />
                   ) : (
@@ -3682,8 +3671,10 @@ function OrderItemDetailModal({
                         </div>
                         {v.mediaId ? (
                           <img
-                            src={`/api/v1/media/${v.mediaId}`}
+                            src={posThumbnailUrl(v.mediaId)}
                             alt=""
+                            loading="lazy"
+                            decoding="async"
                             style={{
                               width: 28,
                               height: 28,
@@ -4463,8 +4454,7 @@ const PosProductCard = memo(function PosProductCard({
   isPriority,
   onSelect,
 }: PosProductCardProps) {
-  const [imgLoaded, setImgLoaded] = useState(false);
-  const [imgError, setImgError] = useState(false);
+  const [failedMediaId, setFailedMediaId] = useState<string | null>(null);
 
   const prices = product.variants
     .map((variant) => variant.salePriceVnd)
@@ -4472,7 +4462,8 @@ const PosProductCard = memo(function PosProductCard({
   const minPrice = prices.length > 0 ? Math.min(...prices) : null;
   const maxPrice = prices.length > 0 ? Math.max(...prices) : null;
 
-  const hasImage = product.avatarType === 'IMAGE' && Boolean(product.mediaId) && !imgError;
+  const mediaId = product.avatarType === 'IMAGE' ? product.mediaId : null;
+  const hasImage = mediaId && mediaId !== failedMediaId;
 
   return (
     <button
@@ -4497,15 +4488,11 @@ const PosProductCard = memo(function PosProductCard({
           </span>
         ) : null}
         {hasImage ? (
-          <img
-            src={`/api/v1/media/${product.mediaId}`}
-            alt={product.productName}
-            loading={isPriority ? 'eager' : 'lazy'}
-            fetchPriority={isPriority ? 'high' : 'low'}
-            decoding="async"
-            className={`staff-product-card__img ${imgLoaded ? 'is-loaded' : ''}`}
-            onLoad={() => setImgLoaded(true)}
-            onError={() => setImgError(true)}
+          <PickerProductImage
+            key={mediaId}
+            mediaId={mediaId}
+            priority={isPriority}
+            onError={() => setFailedMediaId(mediaId)}
           />
         ) : (
           getProductInitials(product.productName)
@@ -4546,6 +4533,9 @@ const MobilePickerProductItem = memo(function MobilePickerProductItem({
   onChoose,
   onDecrement,
 }: MobilePickerProductItemProps) {
+  const [failedMediaId, setFailedMediaId] = useState<string | null>(null);
+  const mediaId = product.avatarType === 'IMAGE' ? product.mediaId : null;
+  const hasImage = mediaId && mediaId !== failedMediaId;
   const prices = product.variants.map((v) => v.salePriceVnd).filter((p): p is number => p !== null);
   const minPrice = prices.length > 0 ? Math.min(...prices) : null;
   const maxPrice = prices.length > 0 ? Math.max(...prices) : null;
@@ -4563,12 +4553,9 @@ const MobilePickerProductItem = memo(function MobilePickerProductItem({
         aria-label={`Chọn ${product.productName}`}
       >
         <div
-          className={`staff-product-compact-row__visual ${product.avatarType === 'IMAGE' && product.mediaId ? 'has-image' : 'has-color'}`}
+          className={`staff-product-compact-row__visual ${hasImage ? 'has-image' : 'has-color'}`}
           style={{
-            background:
-              product.avatarType === 'IMAGE' && product.mediaId
-                ? undefined
-                : product.avatarColor || '#0975f7',
+            background: hasImage ? undefined : product.avatarColor || '#0975f7',
           }}
         >
           {product.isPopular ? (
@@ -4580,13 +4567,12 @@ const MobilePickerProductItem = memo(function MobilePickerProductItem({
               <FireFilled aria-hidden="true" />
             </span>
           ) : null}
-          {product.avatarType === 'IMAGE' && product.mediaId ? (
-            <img
-              src={`/api/v1/media/${product.mediaId}`}
-              alt=""
-              loading={isPriority ? 'eager' : 'lazy'}
-              fetchPriority={isPriority ? 'high' : 'low'}
-              decoding="async"
+          {hasImage ? (
+            <PickerProductImage
+              key={mediaId}
+              mediaId={mediaId}
+              priority={isPriority}
+              onError={() => setFailedMediaId(mediaId)}
             />
           ) : (
             getProductInitials(product.productName)
@@ -5120,12 +5106,7 @@ function OrderEditor({
     committedOrderVersionRef.current = null;
   }, [orderId]);
 
-  const catalog = useQuery({
-    queryKey: ['pos-catalog'],
-    queryFn: ({ signal }) => apiRequest<CatalogProduct[]>('/api/v1/pos/catalog', { signal }),
-    staleTime: 15 * 60_000,
-    refetchOnMount: false,
-  });
+  const catalog = useQuery(posCatalogQueryOptions);
   const tables = useQuery({
     queryKey: ['pos-tables'],
     queryFn: ({ signal }) => apiRequest<PosTable[]>('/api/v1/pos/tables', { signal }),
@@ -5954,8 +5935,9 @@ function OrderEditor({
 
     if (product.avatarType === 'IMAGE' && product.mediaId) {
       const img = document.createElement('img');
-      img.src = `/api/v1/media/${product.mediaId}`;
+      img.src = posThumbnailUrl(product.mediaId);
       img.alt = product.productName;
+      img.decoding = 'async';
       flyer.appendChild(img);
     } else {
       flyer.style.backgroundColor = product.avatarColor || '#0975f7';
@@ -7730,7 +7712,7 @@ function OrderEditor({
             </div>
 
             {/* Products Compact Row List */}
-            <main className="staff-product-picker-mobile__products-list">
+            <main className="staff-product-picker-mobile__products-list" data-pos-image-scroll>
               {catalog.isLoading ? (
                 <div style={{ padding: '20px 16px' }}>
                   <Skeleton active paragraph={{ rows: 6 }} />
@@ -7763,7 +7745,7 @@ function OrderEditor({
                       <MobilePickerProductItem
                         key={product.productId}
                         product={product}
-                        isPriority={index < PRIORITY_PRODUCT_IMAGES}
+                        isPriority={index < MOBILE_PRIORITY_PRODUCT_IMAGES}
                         effectiveCount={effectiveCount}
                         committedCount={
                           pickerQuantityIndex.committedCountByProduct.get(product.productId) ?? 0
@@ -8253,9 +8235,10 @@ function OrderEditor({
                             >
                               {effectiveMediaId ? (
                                 <img
-                                  src={`/api/v1/media/${effectiveMediaId}`}
+                                  src={posThumbnailUrl(effectiveMediaId)}
                                   alt=""
                                   loading="lazy"
+                                  decoding="async"
                                 />
                               ) : (
                                 getProductInitials(item.productName)
@@ -8708,7 +8691,7 @@ function OrderEditor({
                 </button>
               ))}
             </aside>
-            <section className="staff-product-picker">
+            <section className="staff-product-picker" data-pos-image-scroll>
               <div
                 style={{
                   display: 'flex',
@@ -8776,7 +8759,7 @@ function OrderEditor({
                             // category's first 12 images compete with the order data.
                             isPriority={
                               (visibleCatalogGroupOffsets[groupIndex] ?? 0) + index <
-                              PRIORITY_PRODUCT_IMAGES
+                              DESKTOP_PRIORITY_PRODUCT_IMAGES
                             }
                             onSelect={stableChooseProduct}
                           />
@@ -8791,7 +8774,7 @@ function OrderEditor({
                     <PosProductCard
                       key={product.productId}
                       product={product}
-                      isPriority={index < PRIORITY_PRODUCT_IMAGES}
+                      isPriority={index < DESKTOP_PRIORITY_PRODUCT_IMAGES}
                       onSelect={stableChooseProduct}
                     />
                   ))}
@@ -9189,9 +9172,10 @@ function OrderEditor({
                                   >
                                     {effectiveMediaId ? (
                                       <img
-                                        src={`/api/v1/media/${effectiveMediaId}`}
+                                        src={posThumbnailUrl(effectiveMediaId)}
                                         alt=""
                                         loading="lazy"
+                                        decoding="async"
                                       />
                                     ) : (
                                       getProductInitials(item.productName)
@@ -9558,7 +9542,7 @@ function OrderEditor({
                           ) : null}
                           {variantProduct.avatarType === 'IMAGE' && variantProduct.mediaId ? (
                             <img
-                              src={`/api/v1/media/${variantProduct.mediaId}`}
+                              src={posThumbnailUrl(variantProduct.mediaId)}
                               alt=""
                               loading="eager"
                               decoding="async"
@@ -9638,7 +9622,7 @@ function OrderEditor({
                             >
                               {effectiveVariantMediaId ? (
                                 <img
-                                  src={`/api/v1/media/${effectiveVariantMediaId}`}
+                                  src={posThumbnailUrl(effectiveVariantMediaId)}
                                   alt=""
                                   loading="lazy"
                                   decoding="async"

@@ -6,6 +6,10 @@ import { Toaster } from 'sonner';
 import { AnimatePresence, motion } from 'framer-motion';
 
 import { PosAppSplash } from '@client/features/pos/PosAppSplash';
+import {
+  isPosOrderEditorPath,
+  posCatalogQueryOptions,
+} from '@client/features/pos/pos-catalog-query';
 import { rememberedPosTheme } from '@client/features/pos/pos-skin';
 import { PwaUpdatePrompt } from '@client/features/pwa/PwaUpdatePrompt';
 import { appBootstrapQueryOptions } from '@client/features/bootstrap/app-bootstrap';
@@ -137,6 +141,13 @@ function StaffPosRoute() {
   const hasWarmAreasBootstrap = Boolean(queryClient.getQueryData(['app-bootstrap', 'areas']));
   const querySurface = surface === 'shell' && hasWarmAreasBootstrap ? 'areas' : surface;
   const bootstrap = useQuery(appBootstrapQueryOptions(queryClient, querySurface));
+  const permissions = bootstrap.data?.pos?.context.permissions;
+  const shouldWarmCatalog =
+    isPosOrderEditorPath(location.pathname) &&
+    (permissions?.includes('order.create') || permissions?.includes('order.manage'));
+  useEffect(() => {
+    if (shouldWarmCatalog) void queryClient.prefetchQuery(posCatalogQueryOptions);
+  }, [queryClient, shouldWarmCatalog]);
   const [, setSurfaceModuleVersion] = useState(0);
   const [surfaceLoadError, setSurfaceLoadError] = useState<Error | null>(null);
   const surfaceModulePromise = preloadStaffPosSurface(surface);

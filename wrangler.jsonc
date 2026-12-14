@@ -9,6 +9,7 @@
     "run_worker_first": ["/api/*", "/print-agent/*"]
   },
   "preview_urls": true,
+  "images": { "binding": "IMAGES" },
   "secrets": {
     "required": [
       "AUTH_PEPPER",
@@ -81,6 +82,7 @@
   "env": {
     "staging": {
       "name": "pro-pos-staging",
+      "images": { "binding": "IMAGES" },
       "durable_objects": {
         "bindings": [
           {
@@ -136,6 +138,7 @@
     },
     "production": {
       "name": "pro-pos-production",
+      "images": { "binding": "IMAGES" },
       "durable_objects": {
         "bindings": [
           {

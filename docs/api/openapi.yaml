@@ -32,6 +32,50 @@ paths:
       responses:
         '200': { description: Employee session created }
         '401': { description: Device or credentials invalid }
+  /media:
+    post:
+      summary: Upload an image for the current store
+      description: Requires a catalog media upload permission and a valid CSRF token.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: PNG, JPEG or WebP up to 5 MiB.
+                purpose:
+                  type: string
+                  enum: [product]
+                  description: Requests background generation of a POS thumbnail.
+      responses:
+        '201': { description: Media ID, MIME type and byte size }
+        '401': { description: Owner or employee session required }
+        '403': { description: Upload permission or CSRF check failed }
+        '422': { description: Missing or invalid image }
+  /media/{mediaId}/pos-thumbnail-v1:
+    get:
+      summary: Get a product image for the POS catalog or cart
+      description: Requires an owner or employee session for the store that owns the image.
+      parameters:
+        - in: path
+          name: mediaId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: WebP thumbnail up to 256 px per side, or the original image when used as a fallback
+          content:
+            image/webp: {}
+            image/jpeg: {}
+            image/png: {}
+        '401': { description: Owner or employee session required }
+        '403': { description: Store locked }
+        '404': { description: Image unavailable in the current store }
   /version:
     servers:
       - url: /api

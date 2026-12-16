@@ -1237,46 +1237,33 @@ posRoutes.post('/orders/:orderId/checkout', requirePermission('checkout.complete
     const actorDevice = c.get('device');
     const orderData = result.order;
     const tableSummaries = 'tableSummaries' in result ? result.tableSummaries : [];
-    c.executionCtx.waitUntil(
-      (async () => {
-        try {
-          const isTakeaway = orderData.orderType === 'TAKEAWAY';
-          const table = tableSummaries?.[0];
-          const tableName = table
-            ? `${table.name}${table.areaName ? ` (${table.areaName})` : ''}`
-            : 'Bàn';
-          const methodDesc = result.method === 'BANK_TRANSFER' ? 'Chuyển khoản' : 'Tiền mặt';
-          const formattedMoney = `${new Intl.NumberFormat('vi-VN').format(result.total)}đ`;
-          const bodyDesc = isTakeaway
-            ? `Mang về #${result.displayCode} • ${formattedMoney} • ${methodDesc}${actor.displayName ? ` • Thu ngân: ${actor.displayName}` : ''}`
-            : `${tableName} • ${formattedMoney} • ${methodDesc} • HĐ: #${result.displayCode}`;
+    const isTakeaway = orderData.orderType === 'TAKEAWAY';
+    const table = tableSummaries?.[0];
+    const tableName = table
+      ? `${table.name}${table.areaName ? ` (${table.areaName})` : ''}`
+      : 'Bàn';
+    const methodDesc = result.method === 'BANK_TRANSFER' ? 'Chuyển khoản' : 'Tiền mặt';
+    const formattedMoney = `${new Intl.NumberFormat('vi-VN').format(result.total)}đ`;
+    const bodyDesc = isTakeaway
+      ? `Mang về #${result.displayCode} • ${formattedMoney} • ${methodDesc}${actor.displayName ? ` • Thu ngân: ${actor.displayName}` : ''}`
+      : `${tableName} • ${formattedMoney} • ${methodDesc} • HĐ: #${result.displayCode}`;
 
-          await new PushNotificationService(c.env).sendStoreNotification({
-            storeId,
-            kind: 'ORDER_PAID',
-            soundType: 'PAYMENT_SUCCESS',
-            title: 'Thanh toán thành công',
-            body: bodyDesc,
-            url: `/pos?orderId=${result.orderId}`,
-            tag: `order-paid:${result.orderId}`,
-            timestamp: Date.now(),
-            orderId: result.orderId,
-            actionTitle: 'Xem hóa đơn',
-            onlyActiveSessions: true,
-            excludeDeviceId: actorDevice?.id ?? null,
-          });
-        } catch (err) {
-          console.error(
-            JSON.stringify({
-              level: 'error',
-              message: 'failed to dispatch order checkout push notification',
-              storeId,
-              orderId: result.orderId,
-              error: err instanceof Error ? err.message : String(err),
-            }),
-          );
-        }
-      })(),
+    await new PushNotificationService(c.env).enqueueStoreNotification(
+      {
+        storeId,
+        kind: 'ORDER_PAID',
+        soundType: 'PAYMENT_SUCCESS',
+        title: 'Thanh toán thành công',
+        body: bodyDesc,
+        url: `/pos?orderId=${result.orderId}`,
+        tag: `order-paid:${result.orderId}`,
+        timestamp: Date.now(),
+        orderId: result.orderId,
+        actionTitle: 'Xem hóa đơn',
+        onlyActiveSessions: true,
+        excludeDeviceId: actorDevice?.id ?? null,
+      },
+      (task) => c.executionCtx.waitUntil(task),
     );
   }
 

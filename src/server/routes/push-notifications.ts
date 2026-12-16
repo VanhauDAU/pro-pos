@@ -50,7 +50,7 @@ pushNotificationRoutes.delete('/subscriptions', async (c) => {
   const endpoint = body?.endpoint;
   const repo = new PushSubscriptionRepository(c.env.DB);
   if (endpoint) {
-    await repo.removeByEndpoint(endpoint);
+    await repo.removeByEndpoint(endpoint, actor.storeId!, actor.id);
   } else if (deviceId && actor.storeId) {
     await repo.removeByDevice(actor.storeId, deviceId);
   } else if (actor.storeId) {

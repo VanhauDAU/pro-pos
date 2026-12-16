@@ -1664,6 +1664,8 @@ body,
 }
 
 .staff-product-grid button {
+  content-visibility: auto;
+  contain-intrinsic-height: auto 196px;
   position: relative;
   min-height: auto;
   height: 100%;

@@ -28,6 +28,8 @@ import { printAgentUpdateRoutes } from '@server/routes/print-agent-update';
 import { weatherRoutes } from '@server/routes/weather';
 import type { AppEnv } from '@server/types';
 import { RealtimeDispatcher } from '@server/realtime/realtime-dispatcher';
+import { PushNotificationService } from '@server/services/push-notification-service';
+import { PushSubscriptionRepository } from '@server/repositories/push-subscription-repository';
 import { MaintenanceService } from '@server/services/maintenance-service';
 import { serverTimingHeader } from '@server/lib/performance';
 
@@ -188,8 +190,13 @@ app.onError((error, c) => {
 export default {
   fetch: app.fetch,
   async scheduled(controller: ScheduledController, env: CloudflareBindings) {
+    if (controller.cron === '* * * * *') {
+      await new PushNotificationService(env).dispatchPending();
+      return;
+    }
     const dispatcher = new RealtimeDispatcher(env);
     if (controller.cron === '17 18 * * *') {
+      await new PushSubscriptionRepository(env.DB).cleanupDeliveries(Date.now());
       await dispatcher.dispatchPendingStores();
       const cleanup = await new MaintenanceService(env).runRetentionCleanup();
       console.log(

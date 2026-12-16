@@ -1,6 +1,7 @@
+import webpush from 'web-push';
 import { env } from 'cloudflare:workers';
 import { SELF } from 'cloudflare:test';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { hashExchangeCode, randomOpaqueToken } from '@server/lib/crypto';
 import { AccessAuthRepository } from '@server/repositories/access-auth-repository';
@@ -9,6 +10,10 @@ import { PlatformService } from '@server/services/platform-service';
 import { StaffService } from '@server/services/staff-service';
 import { AccessAuthService } from '@server/services/access-auth-service';
 import { AuthService } from '@server/services/auth-service';
+import {
+  PushNotificationService,
+  type StorePushNotification,
+} from '@server/services/push-notification-service';
 import { PushSubscriptionRepository } from '@server/repositories/push-subscription-repository';
 
 const ORIGIN = 'https://pro-pos.test';
@@ -303,5 +308,231 @@ describe('POS Push Notifications without unnecessary table.view permission', () 
     const body = await jsonData<{ requested: boolean; deliveredConnections: number }>(response);
     expect(body.requested).toBe(true);
     expect(typeof body.deliveredConnections).toBe('number');
+  });
+
+  const notification = (tag: string): StorePushNotification => ({
+    storeId,
+    kind: 'ORDER_PAID',
+    title: 'Đã thanh toán',
+    body: 'Test',
+    url: '/pos',
+    timestamp: Date.now(),
+    tag,
+  });
+  async function subscribe(id: string) {
+    await new PushSubscriptionRepository(env.DB).upsert({
+      storeId,
+      userId: employeeUserId,
+      deviceId: null,
+      endpoint: 'https://push.example.com/' + id,
+      p256dh: 'test',
+      auth: 'test',
+      userAgent: null,
+      now: Date.now(),
+    });
+  }
+  async function resetDeliveries() {
+    await env.DB.prepare('DELETE FROM push_subscriptions WHERE store_id = ?').bind(storeId).run();
+  }
+  async function makeDue() {
+    await env.DB.prepare(
+      "UPDATE push_deliveries SET next_attempt_at=0 WHERE store_id=? AND status='PENDING'",
+    )
+      .bind(storeId)
+      .run();
+  }
+
+  it('persists per device, respects Retry-After and only retries failures after a restart', async () => {
+    await resetDeliveries();
+    await subscribe('immediate');
+    await subscribe('busy');
+    await subscribe('offline');
+    const start = Date.now();
+    const first = new PushNotificationService(env, async (sub) => {
+      if (sub.endpoint.endsWith('offline')) throw new Error('network');
+      return sub.endpoint.endsWith('busy') ? { status: 429, retryAfter: '120' } : { status: 201 };
+    });
+    await first.enqueueStoreNotification(notification('checkout-1'));
+    const rows = await env.DB.prepare(
+      'SELECT status,last_http_status,payload,next_attempt_at FROM push_deliveries WHERE store_id=?',
+    )
+      .bind(storeId)
+      .all<{
+        status: string;
+        last_http_status: number;
+        payload: string | null;
+        next_attempt_at: number;
+      }>();
+    expect(rows.results).toHaveLength(3);
+    expect(rows.results.find((r) => r.status === 'ACCEPTED')?.payload).toBeNull();
+    expect(
+      rows.results.find((r) => r.last_http_status === 429)?.next_attempt_at,
+    ).toBeGreaterThanOrEqual(start + 120000);
+    const retry = vi.fn(async () => ({ status: 201 }));
+    const restarted = new PushNotificationService(env, retry);
+    await restarted.enqueueStoreNotification(notification('checkout-1'));
+    await restarted.dispatchPending();
+    expect(retry).not.toHaveBeenCalled();
+    await makeDue();
+    await Promise.all([restarted.dispatchPending(), restarted.dispatchPending()]);
+    expect(retry).toHaveBeenCalledTimes(2);
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM push_deliveries WHERE store_id=? AND status='ACCEPTED'",
+      )
+        .bind(storeId)
+        .first('n'),
+    ).toBe(3);
+  });
+
+  it('reclaims an interrupted attempt without letting an old worker overwrite it', async () => {
+    await resetDeliveries();
+    await subscribe('stalled');
+    const repo = new PushSubscriptionRepository(env.DB);
+    const now = Date.now();
+    await repo.enqueue(notification('stalled'), 'stalled', now, now + 3600000);
+    const [first] = await repo.claimDue(now, 'stalled');
+    expect(first).toBeDefined();
+    expect(await repo.claimDue(now + 100, 'stalled')).toHaveLength(0);
+    const [second] = await repo.claimDue(now + 91000, 'stalled');
+    expect(second?.attempts).toBe(2);
+    await repo.finish(second!, 'ACCEPTED', 201);
+    expect((await repo.finish(first!, 'PENDING', 503, now)).meta.changes).toBe(0);
+  });
+
+  it('removes dead endpoints, stops on permanent errors and skips reassigned devices', async () => {
+    await resetDeliveries();
+    await subscribe('gone');
+    await subscribe('invalid');
+    await subscribe('reassigned');
+    const send = vi.fn(async (sub: { endpoint: string }) => ({
+      status: sub.endpoint.endsWith('gone') ? 410 : sub.endpoint.endsWith('invalid') ? 400 : 503,
+    }));
+    const service = new PushNotificationService(env, send);
+    await service.enqueueStoreNotification(notification('checkout-2'));
+    expect(send).toHaveBeenCalledTimes(3);
+    const repo = new PushSubscriptionRepository(env.DB);
+    expect((await repo.listStore(storeId)).length).toBe(2);
+    const device = (await new PlatformService(env).getStoreDetails(storeId)).devices[0]!;
+    await env.DB.prepare('UPDATE push_subscriptions SET device_id=? WHERE endpoint=?')
+      .bind(device.id, 'https://push.example.com/reassigned')
+      .run();
+    await makeDue();
+    await service.dispatchPending();
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM push_deliveries WHERE store_id=? AND status='PENDING'",
+      )
+        .bind(storeId)
+        .first('n'),
+    ).toBe(0);
+  });
+
+  it('does not send a delayed request after it is no longer open', async () => {
+    await resetDeliveries();
+    await subscribe('service');
+    const send = vi.fn(async () => ({ status: 503 }));
+    const service = new PushNotificationService(env, send);
+    await service.enqueueStoreNotification({
+      ...notification('request'),
+      kind: 'CALL_STAFF',
+      requestId: 'closed',
+    });
+    await makeDue();
+    await service.dispatchPending();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it('expires undeliverable messages and prunes queue records', async () => {
+    await resetDeliveries();
+    await subscribe('expired');
+    const repo = new PushSubscriptionRepository(env.DB);
+    const now = Date.now();
+    await repo.enqueue(notification('expired'), 'expired', now - 3600000, now - 1);
+    expect(await repo.claimDue(now, 'expired')).toHaveLength(0);
+    expect((await repo.cleanupDeliveries(now)).meta.changes).toBe(1);
+  });
+
+  it('builds an encrypted VAPID request in the Worker and handles provider acceptance', async () => {
+    await resetDeliveries();
+    const keys = webpush.generateVAPIDKeys();
+    const device = webpush.generateVAPIDKeys();
+    const endpoint = 'https://push.example.com/local';
+    await new PushSubscriptionRepository(env.DB).upsert({
+      storeId,
+      userId: employeeUserId,
+      deviceId: null,
+      endpoint,
+      p256dh: device.publicKey,
+      auth: 'AAECAwQFBgcICQoLDA0ODw',
+      userAgent: null,
+      now: Date.now(),
+    });
+    const provider = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 201 }));
+    try {
+      const service = new PushNotificationService({
+        ...env,
+        VAPID_PUBLIC_KEY: keys.publicKey,
+        VAPID_PRIVATE_KEY: keys.privateKey,
+      });
+      await service.enqueueStoreNotification(notification('encrypted'));
+      expect(provider).toHaveBeenCalledOnce();
+      const [url, options] = provider.mock.calls[0]!;
+      expect(url).toBe(endpoint);
+      const headers = new Headers(options?.headers);
+      expect(headers.get('content-encoding')).toBe('aes128gcm');
+      expect(headers.get('authorization')).toContain('vapid');
+      expect(headers.get('urgency')).toBe('high');
+      expect(
+        await env.DB.prepare(
+          "SELECT COUNT(*) AS n FROM push_deliveries WHERE store_id=? AND status='ACCEPTED'",
+        )
+          .bind(storeId)
+          .first('n'),
+      ).toBe(1);
+    } finally {
+      provider.mockRestore();
+    }
+  });
+
+  it('recovers 20 temporary failures among 100 subscriptions without repeating the other 80', async () => {
+    await resetDeliveries();
+    for (let i = 0; i < 100; i++) await subscribe(String(i));
+    const attempts = new Map<string, number>();
+    const send = async (sub: { endpoint: string }) => {
+      const attempt = (attempts.get(sub.endpoint) ?? 0) + 1;
+      attempts.set(sub.endpoint, attempt);
+      return { status: attempt === 1 && Number(sub.endpoint.split('/').at(-1)) < 20 ? 503 : 201 };
+    };
+    const service = new PushNotificationService(env, send);
+    await service.enqueueStoreNotification(notification('batch'));
+    const accepted = () =>
+      env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM push_deliveries WHERE store_id = ? AND status = 'ACCEPTED'",
+      )
+        .bind(storeId)
+        .first('n');
+    expect(await accepted()).toBe(80);
+    await makeDue();
+    await new PushNotificationService(env, send).dispatchPending();
+    expect(await accepted()).toBe(100);
+    expect([...attempts.values()].filter((count) => count === 1)).toHaveLength(80);
+    expect([...attempts.values()].filter((count) => count === 2)).toHaveLength(20);
+  });
+
+  it('limits transport size without splitting Unicode code points', async () => {
+    await resetDeliveries();
+    await subscribe('long');
+    const body = '📢📢📢📢📢'.repeat(200);
+    let payload = '';
+    const service = new PushNotificationService(env, async (_sub, text) => {
+      payload = text;
+      return { status: 201 };
+    });
+    await service.enqueueStoreNotification({ ...notification('long'), body });
+    expect(new TextEncoder().encode(payload).byteLength).toBeLessThanOrEqual(3800);
+    expect(JSON.parse(payload).body).toMatch(/^📢+…$/u);
   });
 });

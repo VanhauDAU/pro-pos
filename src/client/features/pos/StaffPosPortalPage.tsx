@@ -131,6 +131,7 @@ import {
 } from '@domain/receipt/receipt-generator';
 import { buildFixedVietQrImageUrl } from '@domain/receipt/receipt-document';
 import { PosCustomerSelector } from './PosCustomerSelector';
+import { MobileCatalogList } from './MobileCatalogList';
 import { MobileProductRow } from './MobileProductRow';
 import { MobileAddDishTab } from './MobileAddDishTab';
 import { closedOrderExit, useClosedOrderExit } from './useClosedOrderExit';
@@ -140,6 +141,8 @@ import { isCustomVariantName } from './variant-name';
 import { getPosCustomerAccess } from './pos-customer-access';
 import { PickerProductImage } from './PickerProductImage';
 import {
+  DESKTOP_PRIORITY_PRODUCT_IMAGES,
+  MOBILE_PRIORITY_PRODUCT_IMAGES,
   posCatalogQueryOptions,
   type CatalogProduct,
   type CatalogVariant,
@@ -1146,9 +1149,6 @@ function errorText(error: unknown) {
 function mutationHeaders(csrfToken: string) {
   return { 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID() };
 }
-
-const DESKTOP_PRIORITY_PRODUCT_IMAGES = 8;
-const MOBILE_PRIORITY_PRODUCT_IMAGES = 4;
 
 /** POST through `runIdempotentAction`, so a re-tap after a lost response is not applied twice. */
 function idempotentJsonRequest<T>(
@@ -5478,27 +5478,32 @@ function OrderEditor({
 
   // Typing stays responsive: the input renders immediately, the (heavier) list filter follows.
   const deferredCatalogSearch = useDeferredValue(catalogSearch);
-  const catalogSearchIndex = useMemo(
-    () =>
-      new Map(
-        (catalog.data ?? []).map((product) => [
-          product.productId,
-          normalizeCategoryName(
-            `${product.productName} ${product.variants.map((variant) => variant.name).join(' ')}`,
-          ),
-        ]),
-      ),
+  const catalogById = useMemo(
+    () => new Map(catalog.data?.map((product) => [product.productId, product])),
     [catalog.data],
   );
+  // Build normalized names only once the cashier starts searching.
+  const searching = Boolean(deferredCatalogSearch.trim());
+  const catalogSearchIndex = useMemo(
+    () =>
+      searching
+        ? catalog.data?.map((product) =>
+            normalizeCategoryName(
+              `${product.productName} ${product.variants.map((variant) => variant.name).join(' ')}`,
+            ),
+          )
+        : undefined,
+    [catalog.data, searching],
+  );
   const visibleCatalog = useMemo(() => {
-    const normalizedCatalogSearch = normalizeCategoryName(deferredCatalogSearch);
-    return (catalog.data ?? []).filter((product) => {
-      const haystack = catalogSearchIndex.get(product.productId) ?? '';
-      const matchesSearch = haystack.includes(normalizedCatalogSearch);
-      return (
-        matchesSearch && (selectedCategory === 'ALL' || product.categoryId === selectedCategory)
-      );
-    });
+    const normalized = normalizeCategoryName(deferredCatalogSearch);
+    const products = catalog.data ?? [];
+    if (!normalized && selectedCategory === 'ALL') return products;
+    return products.filter(
+      (product, index) =>
+        (selectedCategory === 'ALL' || product.categoryId === selectedCategory) &&
+        (!normalized || catalogSearchIndex?.[index]?.includes(normalized)),
+    );
   }, [catalog.data, catalogSearchIndex, deferredCatalogSearch, selectedCategory]);
   const visibleCatalogGroups = useMemo(() => {
     const groups: Array<{
@@ -5511,6 +5516,7 @@ function OrderEditor({
       { categoryId: string | null; categoryName: string; products: CatalogProduct[] }
     >();
 
+    if (isMobile || selectedCategory !== 'ALL') return groups;
     for (const product of visibleCatalog) {
       const key = product.categoryId ?? '__UNCATEGORIZED__';
       let group = groupMap.get(key);
@@ -5526,7 +5532,7 @@ function OrderEditor({
       group.products.push(product);
     }
     return groups;
-  }, [visibleCatalog]);
+  }, [isMobile, selectedCategory, visibleCatalog]);
   /** Position of each group's first product in the whole list, for image priority. */
   const visibleCatalogGroupOffsets = useMemo(() => {
     let offset = 0;
@@ -5637,19 +5643,6 @@ function OrderEditor({
     });
   };
 
-  const effectiveVariantQuantityMilli = (productId: string, variantId: string) => {
-    const savedQuantity = (quote.data?.items ?? [])
-      .filter(
-        (item) =>
-          !item.promotionGift && item.productId === productId && item.variantId === variantId,
-      )
-      .reduce((sum, item) => sum + (modifiedItemQuantities[item.id] ?? item.quantityMilli), 0);
-    const draftQuantity = draftLines
-      .filter((line) => line.product.productId === productId && line.variant.id === variantId)
-      .reduce((sum, line) => sum + line.quantityMilli, 0);
-    return savedQuantity + draftQuantity;
-  };
-
   const pickerQuantityIndex = useMemo(() => {
     const effectiveMilliByVariant = new Map<string, number>();
     const committedCountByProduct = new Map<string, number>();
@@ -5675,6 +5668,9 @@ function OrderEditor({
     }
     return { effectiveMilliByVariant, committedCountByProduct };
   }, [draftLines, modifiedItemQuantities, quote.data?.items]);
+
+  const effectiveVariantQuantityMilli = (productId: string, variantId: string) =>
+    pickerQuantityIndex.effectiveMilliByVariant.get(`${productId}\u0000${variantId}`) ?? 0;
 
   const decrementVariant = (product: CatalogProduct, variant: CatalogVariant) => {
     const draft = draftLines.findLast(
@@ -6937,8 +6933,8 @@ function OrderEditor({
         .map((item) => {
           const details = modifiedItemDetails[item.id];
           const variant = details?.variantId
-            ? catalog.data
-                ?.find((product) => product.productId === item.productId)
+            ? catalogById
+                .get(item.productId)
                 ?.variants.find((candidate) => candidate.id === details.variantId)
             : undefined;
           const quantityMilli = modifiedItemQuantities[item.id] ?? item.quantityMilli;
@@ -6974,7 +6970,7 @@ function OrderEditor({
             netLineTotalVnd: grossLineTotalVnd - discountAmountVnd,
           });
         }),
-    [catalog.data, modifiedItemDetails, modifiedItemQuantities, quote.data?.items],
+    [catalogById, modifiedItemDetails, modifiedItemQuantities, quote.data?.items],
   );
   // Realtime promotion items combining saved items and draft items
   const combinedItemsForPromotion = useMemo(() => {
@@ -7713,7 +7709,18 @@ function OrderEditor({
 
             {/* Products Compact Row List */}
             <main className="staff-product-picker-mobile__products-list" data-pos-image-scroll>
-              {catalog.isLoading ? (
+              {catalog.isError && !catalog.data ? (
+                <Alert
+                  type="error"
+                  showIcon
+                  title="Không thể tải danh sách món"
+                  action={
+                    <Button loading={catalog.isFetching} onClick={() => void catalog.refetch()}>
+                      Thử lại
+                    </Button>
+                  }
+                />
+              ) : catalog.isLoading ? (
                 <div style={{ padding: '20px 16px' }}>
                   <Skeleton active paragraph={{ rows: 6 }} />
                 </div>
@@ -7730,8 +7737,11 @@ function OrderEditor({
                   )}
                 </Empty>
               ) : (
-                <div className="staff-product-compact-list">
-                  {visibleCatalog.map((product, index) => {
+                <MobileCatalogList
+                  key={JSON.stringify([selectedCategory, deferredCatalogSearch])}
+                  products={visibleCatalog}
+                >
+                  {(product, index) => {
                     const effectiveCount = product.variants.reduce(
                       (sum, variant) =>
                         sum +
@@ -7754,8 +7764,8 @@ function OrderEditor({
                         onDecrement={stableDecrementVariant}
                       />
                     );
-                  })}
-                </div>
+                  }}
+                </MobileCatalogList>
               )}
             </main>
 
@@ -8167,7 +8177,7 @@ function OrderEditor({
                     {/* 2. Items already committed to the order */}
                     {committedDisplayItems.map((item) => {
                       const isDraftLine = draftLines.some((l) => l.id === item.id);
-                      const catalogProd = catalog.data?.find((p) => p.productId === item.productId);
+                      const catalogProd = catalogById.get(item.productId);
                       const catalogVariant = catalogProd?.variants.find(
                         (v) => v.id === item.variantId,
                       );
@@ -8721,7 +8731,18 @@ function OrderEditor({
                   </Button>
                 )}
               </div>
-              {catalog.isLoading ? (
+              {catalog.isError && !catalog.data ? (
+                <Alert
+                  type="error"
+                  showIcon
+                  title="Không thể tải danh sách món"
+                  action={
+                    <Button loading={catalog.isFetching} onClick={() => void catalog.refetch()}>
+                      Thử lại
+                    </Button>
+                  }
+                />
+              ) : catalog.isLoading ? (
                 <Skeleton active />
               ) : visibleCatalog.length === 0 ? (
                 <Empty description="Không có sản phẩm phù hợp">
@@ -9100,9 +9121,7 @@ function OrderEditor({
                         ) : (
                           <div className="staff-compact-order-list">
                             {committedDisplayItems.map((item) => {
-                              const catalogProd = catalog.data?.find(
-                                (p) => p.productId === item.productId,
-                              );
+                              const catalogProd = catalogById.get(item.productId);
                               const catalogVariant = catalogProd?.variants.find(
                                 (v) => v.id === item.variantId,
                               );

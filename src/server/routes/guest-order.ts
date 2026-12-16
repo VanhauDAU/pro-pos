@@ -79,29 +79,28 @@ guestOrderRoutes.post('/resolve/:token/open-request', async (c) => {
     customerName,
   );
   if (!result.alreadyOpen && !result.replayed && result.requestId && result.createdAt) {
-    c.executionCtx.waitUntil(
-      Promise.all([
-        new RealtimeDispatcher(c.env).dispatchStore(result.storeId),
-        new PushNotificationService(c.env).sendStoreNotification({
-          storeId: result.storeId,
-          kind: 'TABLE_OPEN_REQUEST',
-          soundType: 'TABLE_OPEN_REQUEST',
-          title: `🪑 ${result.tableName}${result.customerName ? ` (${result.customerName})` : ''} yêu cầu mở bàn`,
-          body: compactPushBody([
-            result.areaName,
-            result.customerName ? `Khách: ${result.customerName}` : null,
-            'Khách đang chờ để bắt đầu gọi món',
-          ]),
-          url: '/pos/qr-order',
-          tag: `table-open-request:${result.requestId}`,
-          timestamp: result.createdAt,
-          requestId: result.requestId,
-          orderId: '',
-          actionTitle: 'Xem và mở bàn',
-          badgeCount: 1,
-          requireInteraction: true,
-        }),
-      ]).catch(() => undefined),
+    c.executionCtx.waitUntil(new RealtimeDispatcher(c.env).dispatchStore(result.storeId));
+    await new PushNotificationService(c.env).enqueueStoreNotification(
+      {
+        storeId: result.storeId,
+        kind: 'TABLE_OPEN_REQUEST',
+        soundType: 'TABLE_OPEN_REQUEST',
+        title: `🪑 ${result.tableName}${result.customerName ? ` (${result.customerName})` : ''} yêu cầu mở bàn`,
+        body: compactPushBody([
+          result.areaName,
+          result.customerName ? `Khách: ${result.customerName}` : null,
+          'Khách đang chờ để bắt đầu gọi món',
+        ]),
+        url: '/pos/qr-order',
+        tag: `table-open-request:${result.requestId}`,
+        timestamp: result.createdAt,
+        requestId: result.requestId,
+        orderId: '',
+        actionTitle: 'Xem và mở bàn',
+        badgeCount: 1,
+        requireInteraction: true,
+      },
+      (task) => c.executionCtx.waitUntil(task),
     );
   }
   return success(c, { requestId: result.requestId, alreadyOpen: result.alreadyOpen }, 201);
@@ -186,31 +185,30 @@ guestOrderRoutes.post('/requests', async (c) => {
       })
       .join(', ');
     const moreCount = Math.max(0, result.items.length - 3);
-    c.executionCtx.waitUntil(
-      Promise.all([
-        new RealtimeDispatcher(c.env).dispatchStore(result.storeId),
-        new PushNotificationService(c.env).sendStoreNotification({
-          storeId: result.storeId,
-          kind: 'QR_ORDER',
-          soundType: 'NEW_QR_ORDER',
-          title: `🍽️ ${result.tableName}${result.customerName ? ` (${result.customerName})` : ''}: ${totalQuantity} món mới`,
-          body: compactPushBody([
-            result.areaName,
-            result.customerName ? `Khách: ${result.customerName}` : null,
-            `${itemSummary}${moreCount > 0 ? `, +${moreCount} dòng món` : ''}`,
-            `Tổng ${formatPushMoney(totalVnd)}`,
-            result.note ? `Ghi chú: ${result.note}` : null,
-          ]),
-          url: '/pos/qr-order',
-          tag: `qr-order:${result.requestId}`,
-          timestamp: result.createdAt,
-          requestId: result.requestId,
-          orderId: result.orderId,
-          actionTitle: 'Xem và xác nhận',
-          badgeCount: 1,
-          requireInteraction: true,
-        }),
-      ]).catch(() => undefined),
+    c.executionCtx.waitUntil(new RealtimeDispatcher(c.env).dispatchStore(result.storeId));
+    await new PushNotificationService(c.env).enqueueStoreNotification(
+      {
+        storeId: result.storeId,
+        kind: 'QR_ORDER',
+        soundType: 'NEW_QR_ORDER',
+        title: `🍽️ ${result.tableName}${result.customerName ? ` (${result.customerName})` : ''}: ${totalQuantity} món mới`,
+        body: compactPushBody([
+          result.areaName,
+          result.customerName ? `Khách: ${result.customerName}` : null,
+          `${itemSummary}${moreCount > 0 ? `, +${moreCount} dòng món` : ''}`,
+          `Tổng ${formatPushMoney(totalVnd)}`,
+          result.note ? `Ghi chú: ${result.note}` : null,
+        ]),
+        url: '/pos/qr-order',
+        tag: `qr-order:${result.requestId}`,
+        timestamp: result.createdAt,
+        requestId: result.requestId,
+        orderId: result.orderId,
+        actionTitle: 'Xem và xác nhận',
+        badgeCount: 1,
+        requireInteraction: true,
+      },
+      (task) => c.executionCtx.waitUntil(task),
     );
   }
   return success(c, { requestId: result.requestId, replayed: result.replayed }, 201);
@@ -228,41 +226,40 @@ guestOrderRoutes.post('/service-requests', async (c) => {
     body.reasonId,
     body.customReason,
   );
-  c.executionCtx.waitUntil(
-    Promise.all([
-      new RealtimeDispatcher(c.env).dispatchStore(result.storeId),
-      new PushNotificationService(c.env).sendStoreNotification({
-        storeId: result.storeId,
-        kind: body.type,
-        soundType: body.type === 'CHECKOUT_REQUEST' ? 'CHECKOUT_REQUEST' : 'NEW_QR_ORDER',
-        title:
-          body.type === 'CALL_STAFF'
-            ? `🔔 ${result.tableName}${result.customerName ? ` (${result.customerName})` : ''} gọi nhân viên`
-            : `💳 ${result.tableName}${result.customerName ? ` (${result.customerName})` : ''} yêu cầu thanh toán`,
-        body: compactPushBody([
-          result.areaName,
-          result.customerName ? `Khách: ${result.customerName}` : null,
-          body.type === 'CALL_STAFF'
-            ? (result.reason ?? 'Khách đang chờ nhân viên hỗ trợ')
-            : 'Khách đã sẵn sàng thanh toán',
-          `Gửi lúc ${new Intl.DateTimeFormat('vi-VN', {
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-            hour12: false,
-            timeZone: 'Asia/Ho_Chi_Minh',
-          }).format(result.createdAt)}`,
-        ]),
-        url: '/pos/qr-order',
-        tag: `service-request:${result.id}`,
-        timestamp: result.createdAt,
-        requestId: result.id,
-        orderId: result.orderId,
-        actionTitle: body.type === 'CALL_STAFF' ? 'Tiếp nhận' : 'Mở thanh toán',
-        badgeCount: 1,
-        requireInteraction: true,
-      }),
-    ]).catch(() => undefined),
+  c.executionCtx.waitUntil(new RealtimeDispatcher(c.env).dispatchStore(result.storeId));
+  await new PushNotificationService(c.env).enqueueStoreNotification(
+    {
+      storeId: result.storeId,
+      kind: body.type,
+      soundType: body.type,
+      title:
+        body.type === 'CALL_STAFF'
+          ? `🔔 ${result.tableName}${result.customerName ? ` (${result.customerName})` : ''} gọi nhân viên`
+          : `💳 ${result.tableName}${result.customerName ? ` (${result.customerName})` : ''} yêu cầu thanh toán`,
+      body: compactPushBody([
+        result.areaName,
+        result.customerName ? `Khách: ${result.customerName}` : null,
+        body.type === 'CALL_STAFF'
+          ? (result.reason ?? 'Khách đang chờ nhân viên hỗ trợ')
+          : 'Khách đã sẵn sàng thanh toán',
+        `Gửi lúc ${new Intl.DateTimeFormat('vi-VN', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: false,
+          timeZone: 'Asia/Ho_Chi_Minh',
+        }).format(result.createdAt)}`,
+      ]),
+      url: '/pos/qr-order',
+      tag: `service-request:${result.id}`,
+      timestamp: result.createdAt,
+      requestId: result.id,
+      orderId: result.orderId,
+      actionTitle: body.type === 'CALL_STAFF' ? 'Tiếp nhận' : 'Mở thanh toán',
+      badgeCount: 1,
+      requireInteraction: true,
+    },
+    (task) => c.executionCtx.waitUntil(task),
   );
   return success(c, { id: result.id, status: result.status }, 201);
 });

@@ -239,12 +239,16 @@ export function OwnerNotificationSettingsPage() {
     onSuccess: (data) => {
       if (data.disabled) {
         messageApi.warning('Hệ thống Push Notification chưa cấu hình VAPID.');
-      } else if (data.sent > 0) {
-        messageApi.success(`Đã bắn thông báo thử nghiệm tới ${data.sent} thiết bị!`);
-      } else {
-        messageApi.info(
-          'Đã gửi nhưng chưa có thiết bị nào nhận (do chưa bật nhận hoặc chưa có phiên active).',
+      } else if (data.failed > 0) {
+        messageApi.warning(
+          `Dịch vụ đẩy chấp nhận ${data.sent} lượt gửi, ${data.failed} lượt lỗi. Kiểm tra đăng ký trên thiết bị.`,
         );
+      } else if (data.sent > 0) {
+        messageApi.success(
+          `Dịch vụ đẩy đã chấp nhận ${data.sent} lượt gửi. Kiểm tra thông báo trên thiết bị.`,
+        );
+      } else {
+        messageApi.info('Chưa có thiết bị đủ điều kiện nhận. Kiểm tra đăng ký và phiên đăng nhập.');
       }
       setTestModalVisible(false);
     },

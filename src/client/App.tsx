@@ -9,6 +9,7 @@ import { PosAppSplash } from '@client/features/pos/PosAppSplash';
 import {
   isPosOrderEditorPath,
   posCatalogQueryOptions,
+  warmPickerImages,
 } from '@client/features/pos/pos-catalog-query';
 import { rememberedPosTheme } from '@client/features/pos/pos-skin';
 import { PwaUpdatePrompt } from '@client/features/pwa/PwaUpdatePrompt';
@@ -146,8 +147,20 @@ function StaffPosRoute() {
     isPosOrderEditorPath(location.pathname) &&
     (permissions?.includes('order.create') || permissions?.includes('order.manage'));
   useEffect(() => {
-    if (shouldWarmCatalog) void queryClient.prefetchQuery(posCatalogQueryOptions);
-  }, [queryClient, shouldWarmCatalog]);
+    if (!shouldWarmCatalog) return;
+    let active = true;
+    void queryClient
+      .fetchQuery(posCatalogQueryOptions)
+      .then((products) => {
+        if (active) warmPickerImages(products, location.search);
+      })
+      .catch(() => {
+        // The editor handles errors and exposes a retry action.
+      });
+    return () => {
+      active = false;
+    };
+  }, [queryClient, shouldWarmCatalog, location.search]);
   const [, setSurfaceModuleVersion] = useState(0);
   const [surfaceLoadError, setSurfaceLoadError] = useState<Error | null>(null);
   const surfaceModulePromise = preloadStaffPosSurface(surface);

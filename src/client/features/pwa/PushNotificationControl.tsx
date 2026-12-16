@@ -3,10 +3,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { Button, message, Modal, Popconfirm, Tag, Tooltip } from 'antd';
 
 import { apiRequest, jsonRequest } from '@client/lib/api';
-import { playPushNotificationSound, warmPosSounds } from '@client/lib/sound';
 
-let subscriptionSyncPromise: Promise<PushSubscription> | null = null;
-const SUBSCRIPTION_SYNC_TTL_MS = 2 * 60 * 60_000;
+// Coalesce simultaneous controls only for the same signed-in session. A previous
+// employee's successful sync must never suppress registration for the next one.
+let inFlight: { session: string; task: Promise<void> } | undefined;
+let lastSync: { session: string; at: number } | undefined;
+const SYNC_INTERVAL_MS = 15 * 60_000;
+let disabledInMemory = false;
 
 function areApplicationServerKeysEqual(
   existingKey: ArrayBuffer | null | undefined,
@@ -34,14 +37,6 @@ function scheduleIdle(callback: () => void) {
   return () => window.clearTimeout(id);
 }
 
-async function subscriptionSyncKey(endpoint: string) {
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint));
-  const fingerprint = Array.from(new Uint8Array(bytes).slice(0, 8))
-    .map((value) => value.toString(16).padStart(2, '0'))
-    .join('');
-  return `propos:push-synced:${fingerprint}`;
-}
-
 function vapidKeyToBytes(value: string) {
   const padding = '='.repeat((4 - (value.length % 4)) % 4);
   const base64 = (value + padding).replaceAll('-', '+').replaceAll('_', '/');
@@ -50,6 +45,7 @@ function vapidKeyToBytes(value: string) {
 }
 
 function isUserDisabled(): boolean {
+  if (disabledInMemory) return true;
   try {
     return localStorage.getItem('propos:push:user-disabled') === 'true';
   } catch {
@@ -154,42 +150,12 @@ export function PushNotificationControl({
 
   useEffect(() => {
     const handleAdminRequest = () => {
-      try {
-        localStorage.removeItem('propos:push:user-disabled');
-      } catch {}
       setAdminRequested(true);
       setAutoPromptOpen(true);
     };
     window.addEventListener('propos:request-push-prompt', handleAdminRequest);
     return () => {
       window.removeEventListener('propos:request-push-prompt', handleAdminRequest);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!supported || permission !== 'granted' || isUserDisabled()) {
-      setSubscriptionActive(false);
-      return;
-    }
-    getRegistrationWithTimeout()
-      .then((reg) => reg.pushManager.getSubscription())
-      .then((sub) => {
-        setSubscriptionActive(Boolean(sub));
-      })
-      .catch(() => {});
-  }, [permission, supported]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return undefined;
-    warmPosSounds(['PAYMENT_SUCCESS']);
-    const handleMessage = (event: MessageEvent) => {
-      if (event.data?.type === 'PUSH_NOTIFICATION_RECEIVED') {
-        playPushNotificationSound(event.data.payload);
-      }
-    };
-    navigator.serviceWorker.addEventListener('message', handleMessage);
-    return () => {
-      navigator.serviceWorker.removeEventListener('message', handleMessage);
     };
   }, []);
 
@@ -210,8 +176,17 @@ export function PushNotificationControl({
 
   const ensureSubscription = useCallback(
     async (forceSync = false) => {
-      if (!subscriptionSyncPromise) {
-        subscriptionSyncPromise = (async () => {
+      if (!csrfToken || isUserDisabled()) return;
+      if (
+        !forceSync &&
+        lastSync?.session === csrfToken &&
+        Date.now() - lastSync.at < SYNC_INTERVAL_MS
+      ) {
+        setSubscriptionActive(true);
+        return;
+      }
+      if (inFlight?.session !== csrfToken) {
+        const task = (async () => {
           const registration = await getRegistrationWithTimeout(6000);
           const { publicKey } = await apiRequest<{ publicKey: string }>(
             '/api/v1/pos/push/public-key',
@@ -231,7 +206,7 @@ export function PushNotificationControl({
             existing = null;
           }
 
-          const created = !existing;
+          if (isUserDisabled()) return;
           const subscription = existing
             ? existing
             : await registration.pushManager.subscribe({
@@ -239,37 +214,66 @@ export function PushNotificationControl({
                 applicationServerKey: targetBytes,
               });
 
-          const syncKey = await subscriptionSyncKey(
-            `${subscription.endpoint}:${publicKey.slice(0, 16)}`,
-          );
-          const lastSyncedAt = Number(localStorage.getItem(syncKey) ?? '0');
-          if (forceSync || created || Date.now() - lastSyncedAt >= SUBSCRIPTION_SYNC_TTL_MS) {
-            await persistSubscription(subscription);
-            localStorage.setItem(syncKey, String(Date.now()));
+          if (isUserDisabled()) {
+            await subscription.unsubscribe();
+            return;
           }
-          return subscription;
-        })().catch((error) => {
-          subscriptionSyncPromise = null;
-          throw error;
+          await persistSubscription(subscription);
+          if (!isUserDisabled()) lastSync = { session: csrfToken, at: Date.now() };
+        })().finally(() => {
+          if (inFlight?.task === task) inFlight = undefined;
         });
+        inFlight = { session: csrfToken, task };
       }
-      await subscriptionSyncPromise;
-      setSubscriptionActive(true);
+      await inFlight.task;
+      setSubscriptionActive(!isUserDisabled());
     },
-    [persistSubscription],
+    [csrfToken, persistSubscription],
   );
 
   useEffect(() => {
-    if (!supported || permission !== 'granted' || !csrfToken) return;
+    if (!supported || permission !== 'granted' || !csrfToken) {
+      setSubscriptionActive(false);
+      return;
+    }
     let cancelled = false;
-    const cancelIdle = scheduleIdle(() => {
-      void ensureSubscription().catch(() => {
-        if (!cancelled) setSubscriptionActive(false);
-      });
-    });
+    let retry = 5000;
+    let timer: number | undefined;
+    let syncing = false;
+    const sync = () => {
+      if (cancelled || syncing || isUserDisabled() || Notification.permission !== 'granted') return;
+      syncing = true;
+      window.clearTimeout(timer);
+      void ensureSubscription()
+        .then(() => {
+          retry = 5000;
+          if (!cancelled) {
+            const elapsed = lastSync ? Date.now() - lastSync.at : 0;
+            timer = window.setTimeout(sync, Math.max(1000, SYNC_INTERVAL_MS - elapsed));
+          }
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setSubscriptionActive(false);
+          timer = window.setTimeout(sync, retry);
+          retry = Math.min(retry * 2, 120000);
+        })
+        .finally(() => {
+          syncing = false;
+        });
+    };
+    const resume = () => {
+      if (document.visibilityState === 'visible') sync();
+    };
+    const cancelIdle = scheduleIdle(sync);
+    window.addEventListener('online', sync);
+    document.addEventListener('visibilitychange', resume);
     return () => {
       cancelled = true;
       cancelIdle();
+      window.clearTimeout(timer);
+      window.removeEventListener('online', sync);
+      document.removeEventListener('visibilitychange', resume);
     };
   }, [csrfToken, ensureSubscription, permission, supported]);
 
@@ -281,6 +285,7 @@ export function PushNotificationControl({
     setLoading(true);
     try {
       try {
+        disabledInMemory = false;
         localStorage.removeItem('propos:push:user-disabled');
       } catch {}
       const nextPermission = await Notification.requestPermission();
@@ -305,23 +310,26 @@ export function PushNotificationControl({
     setLoading(true);
     try {
       try {
+        disabledInMemory = true;
+        lastSync = undefined;
         localStorage.setItem('propos:push:user-disabled', 'true');
       } catch {}
+      await inFlight?.task.catch(() => undefined);
+      let endpoint: string | undefined;
       if ('serviceWorker' in navigator) {
         try {
           const registration = await getRegistrationWithTimeout(2500);
           const existing = await registration.pushManager.getSubscription();
           if (existing) {
+            endpoint = existing.endpoint;
             await existing.unsubscribe();
           }
         } catch {}
       }
-      await jsonRequest(
-        '/api/v1/pos/push/subscriptions',
-        {},
-        { method: 'DELETE', headers: { 'X-CSRF-Token': csrfToken ?? '' } },
-      ).catch(() => {});
-      subscriptionSyncPromise = null;
+      await jsonRequest('/api/v1/pos/push/subscriptions', endpoint ? { endpoint } : {}, {
+        method: 'DELETE',
+        headers: { 'X-CSRF-Token': csrfToken ?? '' },
+      });
       setSubscriptionActive(false);
       messageApi.success('Đã tắt thông báo trên thiết bị này.');
     } catch (error) {
@@ -414,7 +422,7 @@ export function PushNotificationControl({
             <span className="pos-push-guide__title">Thông báo PWA & âm thanh</span>
             {enabled ? (
               <Tag color="success" className="pos-push-guide__status-tag">
-                🟢 Đang nhận thông báo
+                🟢 Đã đăng ký
               </Tag>
             ) : (
               <Tag color="default" className="pos-push-guide__status-tag">
@@ -424,7 +432,7 @@ export function PushNotificationControl({
           </div>
           <span className="pos-push-guide__desc">
             {enabled
-              ? 'Thiết bị đang nhận thông báo đẩy khi thanh toán thành công, gọi món và gọi nhân viên.'
+              ? 'Thiết bị đã đăng ký nhận thông báo thanh toán, gọi món và gọi nhân viên.'
               : 'Bật thông báo để nghe chuông báo khi có thanh toán thành công hoặc khách gọi món.'}
           </span>
           {permission === 'denied' && (

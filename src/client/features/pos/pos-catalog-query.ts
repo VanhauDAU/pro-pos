@@ -1,5 +1,6 @@
 import { queryOptions } from '@tanstack/react-query';
 
+import { posThumbnailUrl } from '@contracts/media';
 import { apiRequest } from '@client/lib/api';
 
 export interface CatalogVariant {
@@ -33,4 +34,28 @@ export const posCatalogQueryOptions = queryOptions({
 
 export function isPosOrderEditorPath(pathname: string) {
   return /^\/pos\/orders\/[^/]+\/?$/u.test(pathname);
+}
+
+export const DESKTOP_PRIORITY_PRODUCT_IMAGES = 8;
+export const MOBILE_PRIORITY_PRODUCT_IMAGES = 6;
+
+// Start fetching while the order screen's JS and styles are still loading.
+// Keep the normal authenticated HTTP cache and use the same URL as the picker.
+export function warmPickerImages(products: CatalogProduct[], search: string) {
+  const mobile = window.innerWidth < 640;
+  const params = new URLSearchParams(search);
+  if (
+    mobile &&
+    params.get('view') !== 'products' &&
+    params.get('quick') !== '1' &&
+    params.get('quickOrder') !== '1'
+  )
+    return;
+  const limit = mobile ? MOBILE_PRIORITY_PRODUCT_IMAGES : DESKTOP_PRIORITY_PRODUCT_IMAGES;
+  for (const product of products.slice(0, limit)) {
+    if (product.avatarType !== 'IMAGE' || !product.mediaId) continue;
+    const image = new Image();
+    image.fetchPriority = 'high';
+    image.src = posThumbnailUrl(product.mediaId);
+  }
 }

@@ -61,10 +61,6 @@ export class PrintJobService {
     this.defer?.(this.dispatcher.dispatchStore(storeId).catch(() => undefined));
   }
 
-  private deferNotification(task: () => Promise<unknown>): void {
-    if (this.defer) this.defer(task().catch(() => undefined));
-  }
-
   private async verifyDocumentBelongsToStore(
     storeId: string,
     documentType: string,
@@ -398,8 +394,8 @@ export class PrintJobService {
 
     if (transition.changed) {
       const docName = formatPrintDocumentName(job.documentType, job.printerRole);
-      this.deferNotification(() =>
-        new PushNotificationService(this.env).sendStoreNotification({
+      await new PushNotificationService(this.env).enqueueStoreNotification(
+        {
           storeId,
           kind: 'PRINT_COMPLETED',
           soundType: 'NOTIFICATION_CHIME',
@@ -408,7 +404,8 @@ export class PrintJobService {
           url: '/pos',
           tag: `print_job_${job.id}`,
           timestamp: now,
-        }),
+        },
+        this.defer,
       );
     }
 
@@ -466,8 +463,8 @@ export class PrintJobService {
     if (transition.changed) {
       const docName = formatPrintDocumentName(job.documentType, job.printerRole);
       const reasonText = failureMessage || 'Lỗi máy in hoặc không thể kết nối';
-      this.deferNotification(() =>
-        new PushNotificationService(this.env).sendStoreNotification({
+      await new PushNotificationService(this.env).enqueueStoreNotification(
+        {
           storeId,
           kind: 'PRINT_FAILED',
           soundType: 'NOTIFICATION_CHIME',
@@ -476,7 +473,8 @@ export class PrintJobService {
           url: '/pos',
           tag: `print_job_${job.id}`,
           timestamp: now,
-        }),
+        },
+        this.defer,
       );
     }
 
@@ -533,8 +531,8 @@ export class PrintJobService {
 
     if (transition.changed) {
       const docName = formatPrintDocumentName(job.documentType, job.printerRole);
-      this.deferNotification(() =>
-        new PushNotificationService(this.env).sendStoreNotification({
+      await new PushNotificationService(this.env).enqueueStoreNotification(
+        {
           storeId,
           kind: 'PRINT_UNCERTAIN',
           soundType: 'NOTIFICATION_CHIME',
@@ -543,7 +541,8 @@ export class PrintJobService {
           url: '/pos',
           tag: `print_job_${job.id}`,
           timestamp: now,
-        }),
+        },
+        this.defer,
       );
     }
 

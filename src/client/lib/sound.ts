@@ -853,11 +853,16 @@ export function playPushNotificationSound(payload?: {
   soundType?: string | null;
   orderId?: string | null;
   tag?: string | null;
+  requestId?: string | null;
 }): void {
   if (!payload) return;
   const soundType = payload.soundType;
   const kind = payload.kind;
-  const dedupeKey = `push:${payload.orderId ?? payload.tag ?? kind ?? soundType ?? Date.now()}`;
+  const prefix =
+    kind === 'QR_ORDER' ? 'qr-order' : kind === 'TABLE_OPEN_REQUEST' ? 'table-open' : 'service-req';
+  const dedupeKey = payload.requestId
+    ? `${prefix}:${payload.requestId}`
+    : `push:${kind}:${payload.tag ?? payload.orderId ?? soundType ?? Date.now()}`;
 
   if (soundType === 'PAYMENT_SUCCESS' || kind === 'ORDER_PAID') {
     playPaymentSuccessSound({

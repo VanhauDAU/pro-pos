@@ -135,68 +135,33 @@ ownerBroadcastRoutes.post('/', async (c) => {
               ? 'CALL_STAFF'
               : 'NOTIFICATION_CHIME';
 
-    const pushPromise = (async () => {
-      try {
-        if (body.targetType === 'SPECIFIC' && body.targetUserIds && body.targetUserIds.length > 0) {
-          await Promise.all(
-            body.targetUserIds.map((userId) =>
-              pushService.sendStoreNotification({
-                storeId,
-                kind: 'STAFF_BROADCAST',
-                ...(soundType ? { soundType } : {}),
-                title: `${priorityPrefix}${body.title}`,
-                body: body.message,
-                url: '/pos',
-                tag: `staff-broadcast-${id}`,
-                timestamp: now,
-                actionTitle: 'Xem thông báo',
-                targetUserId: userId,
-              }),
-            ),
-          );
-        } else if (body.targetType === 'ROLE' && body.targetRoles && body.targetRoles.length > 0) {
-          const staffRepo = new StaffRepository(c.env.DB);
-          const { results: employees } = await staffRepo.listEmployees(storeId);
-          const targetStaff = (employees ?? []).filter(
-            (e) => e.status === 'ACTIVE' && body.targetRoles.includes(e.roleName),
-          );
-          await Promise.all(
-            targetStaff.map((emp) =>
-              pushService.sendStoreNotification({
-                storeId,
-                kind: 'STAFF_BROADCAST',
-                ...(soundType ? { soundType } : {}),
-                title: `${priorityPrefix}${body.title}`,
-                body: body.message,
-                url: '/pos',
-                tag: `staff-broadcast-${id}`,
-                timestamp: now,
-                actionTitle: 'Xem thông báo',
-                targetUserId: emp.id,
-              }),
-            ),
-          );
-        } else {
-          await pushService.sendStoreNotification({
-            storeId,
-            kind: 'STAFF_BROADCAST',
-            ...(soundType ? { soundType } : {}),
-            title: `${priorityPrefix}${body.title}`,
-            body: body.message,
-            url: '/pos',
-            tag: `staff-broadcast-${id}`,
-            timestamp: now,
-            actionTitle: 'Xem thông báo',
-          });
-        }
-      } catch (err) {
-        console.warn('Failed to send push notification for staff broadcast', err);
-      }
-    })();
-    if (c.executionCtx?.waitUntil) {
-      c.executionCtx.waitUntil(pushPromise);
+    const send = (targetUserId?: string) =>
+      pushService.enqueueStoreNotification(
+        {
+          storeId,
+          kind: 'STAFF_BROADCAST',
+          ...(soundType ? { soundType } : {}),
+          title: `${priorityPrefix}${body.title}`,
+          body: body.message,
+          url: '/pos',
+          tag: `staff-broadcast-${id}`,
+          timestamp: now,
+          actionTitle: 'Xem thông báo',
+          targetUserId: targetUserId ?? null,
+        },
+        (task) => c.executionCtx.waitUntil(task),
+      );
+    if (body.targetType === 'SPECIFIC') {
+      await Promise.all(body.targetUserIds.map(send));
+    } else if (body.targetType === 'ROLE') {
+      const { results } = await new StaffRepository(c.env.DB).listEmployees(storeId);
+      await Promise.all(
+        results
+          .filter((e) => e.status === 'ACTIVE' && body.targetRoles.includes(e.roleName))
+          .map((e) => send(e.id)),
+      );
     } else {
-      await pushPromise;
+      await send();
     }
   }
 

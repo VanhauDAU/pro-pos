@@ -40,6 +40,18 @@ export function PickerProductImage({
 }) {
   const imageRef = useRef<HTMLImageElement>(null);
   const [revealed, setRevealed] = useState(priority);
+  const [attempt, setAttempt] = useState<'initial' | 'waiting' | 'retry'>('initial');
+
+  useEffect(() => {
+    if (attempt !== 'waiting') return;
+    const retry = () => setAttempt('retry');
+    const timeout = navigator.onLine ? window.setTimeout(retry, 1200) : undefined;
+    window.addEventListener('online', retry);
+    return () => {
+      window.clearTimeout(timeout);
+      window.removeEventListener('online', retry);
+    };
+  }, [attempt]);
 
   useEffect(() => {
     const visual = imageRef.current?.parentElement;
@@ -54,13 +66,14 @@ export function PickerProductImage({
 
   return (
     <img
+      key={attempt === 'retry' ? 'retry' : 'initial'}
       ref={imageRef}
       hidden={!priority && !revealed}
       src={priority || revealed ? posThumbnailUrl(mediaId) : undefined}
       alt=""
       fetchPriority={priority ? 'high' : undefined}
       decoding="async"
-      onError={onError}
+      onError={() => (attempt === 'retry' ? onError() : setAttempt('waiting'))}
     />
   );
 }

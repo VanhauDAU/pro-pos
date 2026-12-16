@@ -99,7 +99,7 @@ self.addEventListener('push', (event) => {
   const payload = pushPayload(event);
   event.waitUntil(
     (async () => {
-      const tag = payload.tag ?? 'propos-notification';
+      const tag = payload.tag || payload.requestId || crypto.randomUUID();
 
       // 1. Broadcast to BroadcastChannel (accessible to all tabs/windows of origin)
       try {
@@ -174,9 +174,15 @@ self.addEventListener('push', (event) => {
       };
 
       await Promise.all([
-        self.registration.showNotification(payload.title ?? 'Pro POS', options),
+        self.registration.showNotification(payload.title ?? 'Pro POS', options).catch(() =>
+          self.registration.showNotification(payload.title ?? 'Pro POS', {
+            body: options.body,
+            tag,
+            data: options.data,
+          }),
+        ),
         typeof self.navigator?.setAppBadge === 'function'
-          ? self.navigator.setAppBadge(payload.badgeCount)
+          ? self.navigator.setAppBadge(payload.badgeCount).catch(() => undefined)
           : Promise.resolve(),
       ]);
     })(),

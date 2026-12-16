@@ -29,7 +29,7 @@ import { PushNotificationControl } from '@client/features/pwa/PushNotificationCo
 
 import { posThemePrimaryColor } from '@contracts/pos-theme';
 import { PosAppSplash } from './PosAppSplash';
-import { posCatalogQueryOptions } from './pos-catalog-query';
+import { posCatalogQueryOptions, warmPickerImages } from './pos-catalog-query';
 import { PosThemeOverlay, posThemeShellClass, usePosTheme } from './PosTheme';
 import { useLongPress } from './useLongPress';
 import {
@@ -631,7 +631,7 @@ function AreasPage() {
         query.state.data?.tables.some((table) => table.timeSessionStatus === 'RUNNING') ?? false,
         realtimeStatus,
       ),
-    refetchOnMount: false,
+    refetchOnMount: (query) => query.state.isInvalidated,
     refetchOnWindowFocus: 'always',
   });
 
@@ -817,7 +817,15 @@ function AreasPage() {
       cancelIdleCallback?: (id: number) => void;
     };
     const warmCatalog = () => {
-      void queryClient.prefetchQuery(posCatalogQueryOptions);
+      if (queryClient.getQueryState(posCatalogQueryOptions.queryKey)?.dataUpdatedAt) return;
+      void queryClient
+        .fetchQuery(posCatalogQueryOptions)
+        .then((products) => {
+          warmPickerImages(products, '', true);
+        })
+        .catch(() => {
+          /* The editor retries when opened. */
+        });
     };
     if (idleWindow.requestIdleCallback) {
       const id = idleWindow.requestIdleCallback(warmCatalog, { timeout: 3_000 });

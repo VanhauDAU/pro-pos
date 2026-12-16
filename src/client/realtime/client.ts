@@ -649,6 +649,8 @@ export class PosRealtimeClient {
   private applyOverviewDelta(event: RealtimeEventV1) {
     const delta = event.data.overviewDelta;
     if (!delta) return false;
+    const state = this.queryClient.getQueryState(['pos-overview']);
+    if (!state || state.isInvalidated || state.fetchStatus !== 'idle') return false;
     const current = this.queryClient.getQueryData<PosOverviewSnapshot>(['pos-overview']);
     const merged = mergePosOverviewDelta(current, delta);
     if (!merged.complete || !merged.snapshot) return false;

@@ -866,7 +866,7 @@ export function playPushNotificationSound(payload?: {
 
   if (soundType === 'PAYMENT_SUCCESS' || kind === 'ORDER_PAID') {
     playPaymentSuccessSound({
-      dedupeKey,
+      dedupeKey: payload.orderId ? `payment:${payload.orderId}` : dedupeKey,
       volume: 1.0,
       allowBackground: true,
       force: true,

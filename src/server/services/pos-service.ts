@@ -10,7 +10,7 @@ import type {
 } from '@contracts/order-detail';
 import type { OrderCallBatchDto, OrderCallBatchPageDto } from '@contracts/pos';
 import type { OrderClosureSnapshot } from '@contracts/pos';
-import type { PosOverviewDelta, PosOverviewOrder } from '@contracts/pos';
+import type { PosOverviewDelta, PosOverviewTable } from '@contracts/pos';
 import type { PosPromotionOption } from '@contracts/promotion';
 import { resolvePosTheme } from '@contracts/pos-theme';
 import type { BankAccountDto } from '@contracts/store';
@@ -510,92 +510,77 @@ export class PosService {
   }
 
   async listTables(storeId: string, now = Date.now()) {
-    const result = await this.repository.listTables(storeId);
-    return Promise.all(
-      result.results.map(async (table) => {
-        if (!table.activeOrderId || table.status !== 'OCCUPIED') {
-          return Object.assign({}, table, {
-            totalVnd: 0,
-            itemCount: 0,
-          });
-        }
-        const quote = await this.quote(storeId, table.activeOrderId, now);
-        const itemCount = countTableUniqueItems(quote.items);
-        return Object.assign({}, table, {
-          totalVnd: quote.totalVnd,
-          itemCount,
-          guestCount: quote.order?.guestCount ?? table.guestCount ?? 1,
-          timeSessionStatus: quote.time?.status ?? table.timeSessionStatus ?? null,
-        });
-      }),
-    );
+    return (await this.readOverview(storeId, now, 'tables')).tables;
   }
 
   async listOrders(storeId: string, now = Date.now()) {
-    const result = await this.repository.listActiveOrders(storeId);
-    return Promise.all(
-      result.results.map(async (order) => {
-        const quote = await this.quote(storeId, order.id, now);
-        return {
-          id: quote.order.id,
-          displayCode: quote.order.displayCode ?? order.display_code,
-          orderType: quote.order.orderType,
-          status: quote.order.status,
-          version: quote.order.version,
-          openedAt: quote.order.openedAt,
-          tableId: quote.order.tableId,
-          tableName: quote.order.tableName,
-          areaId: quote.order.areaId,
-          areaName: quote.order.areaName,
-          itemCount: quote.items.reduce((sum, item) => sum + Number(item.quantityMilli) / 1000, 0),
-          totalVnd: quote.totalVnd,
-          timeStatus: quote.time?.status ?? null,
-        };
-      }),
-    );
+    const { orders } = await this.readOverview(storeId, now, 'orders');
+    return orders.map((order) => ({ ...order, displayCode: order.displayCode || null }));
   }
 
   async overview(storeId: string, now = Date.now(), timing?: TimingCallback, requestId?: string) {
+    return this.readOverview(storeId, now, 'all', timing, requestId);
+  }
+
+  // The list endpoints need the same price calculation and version checks as the
+  // overview, without loading a full quote (bank settings, receipt data) per order.
+  private async readOverview(
+    storeId: string,
+    now: number,
+    scope: 'all' | 'tables' | 'orders',
+    timing?: TimingCallback,
+    requestId?: string,
+  ) {
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       // eslint-disable-next-line no-await-in-loop -- the retry must rebuild after a version change.
       const [tableRows, orderRows] = await measurePhase(timing, 'overview_base', () =>
         Promise.all([
-          this.repository.listTables(storeId),
+          scope === 'orders'
+            ? Promise.resolve({ results: [] })
+            : this.repository.listTables(storeId),
           this.repository.listActiveOrders(storeId),
         ]),
       );
+      const ordersToPrice =
+        scope === 'tables'
+          ? orderRows.results.filter((order) => order.order_type === 'DINE_IN')
+          : orderRows.results;
+      const activeIds = new Set(ordersToPrice.map((order) => order.id));
+      if (
+        tableRows.results.some(
+          (table) => table.activeOrderId && !activeIds.has(table.activeOrderId),
+        )
+      )
+        continue;
       // eslint-disable-next-line no-await-in-loop -- validate only the snapshot built in this attempt.
       const summaries = await measurePhase(timing, 'overview_quotes', () =>
-        this.buildOverviewQuoteSummaries(
-          storeId,
-          orderRows.results,
-          now,
-          timing,
-          requestId,
-          attempt,
-        ),
+        this.buildOverviewQuoteSummaries(storeId, ordersToPrice, now, timing, requestId, attempt),
       );
       if (!summaries) continue;
 
-      const orders = orderRows.results.map((order) => {
-        const summary = summaries.get(order.id);
-        if (!summary) throw new Error(`Missing overview summary for active order ${order.id}`);
-        return {
-          id: order.id,
-          displayCode: order.display_code ?? '',
-          orderType: order.order_type,
-          status: order.status,
-          version: order.version,
-          openedAt: order.opened_at,
-          tableId: order.table_id,
-          tableName: order.table_name,
-          areaId: order.area_id,
-          areaName: order.area_name,
-          itemCount: summary.orderItemCount,
-          totalVnd: summary.totalVnd,
-          timeStatus: summary.timeStatus,
-        };
-      });
+      const orders =
+        scope === 'tables'
+          ? []
+          : ordersToPrice.map((order) => {
+              const summary = summaries.get(order.id);
+              if (!summary)
+                throw new Error(`Missing overview summary for active order ${order.id}`);
+              return {
+                id: order.id,
+                displayCode: order.display_code ?? '',
+                orderType: order.order_type,
+                status: order.status,
+                version: order.version,
+                openedAt: order.opened_at,
+                tableId: order.table_id,
+                tableName: order.table_name,
+                areaId: order.area_id,
+                areaName: order.area_name,
+                itemCount: summary.orderItemCount,
+                totalVnd: summary.totalVnd,
+                timeStatus: summary.timeStatus,
+              };
+            });
       const tables = tableRows.results.map((table) => {
         const summary = table.activeOrderId ? summaries.get(table.activeOrderId) : null;
         if (!summary) return Object.assign({}, table, { totalVnd: 0, itemCount: 0 });
@@ -616,49 +601,77 @@ export class PosService {
     );
   }
 
-  async realtimeOverviewDelta(
-    storeId: string,
-    orderId: string,
-    closed: boolean,
-    now = Date.now(),
-  ): Promise<PosOverviewDelta> {
-    const table = await this.repository.findTableByOrderId(storeId, orderId);
-    const tables = table ? [{ ...table, totalVnd: 0, itemCount: 0 }] : [];
-    if (closed) return { closedOrderId: orderId, tables, serverNowMs: now };
-
-    const quote = await this.quote(storeId, orderId, now, { projection: 'EDITOR' });
-    const order: PosOverviewOrder = {
-      id: quote.order.id,
-      displayCode: quote.order.displayCode ?? '',
-      orderType: quote.order.orderType,
-      status: quote.order.status,
-      version: quote.order.version,
-      openedAt: quote.order.openedAt,
-      itemCount: quote.items.reduce((sum, item) => sum + Number(item.quantityMilli) / 1000, 0),
-      totalVnd: quote.totalVnd,
-      tableId: quote.order.tableId,
-      tableName: quote.order.tableName,
-      areaName: quote.order.areaName,
-      timeStatus: quote.time?.status ?? null,
-    };
+  // Reuse the verified mutation response. Only fields visible in /overview may
+  // cross the socket. Never include notes, customer details or payment settings.
+  static overviewDelta(
+    quote: Awaited<ReturnType<PosService['quote']>>,
+    tables: PosOverviewTable[],
+    serverNowMs: number,
+  ): PosOverviewDelta | undefined {
+    const order = quote.order;
+    if (order.status !== 'OPEN' && order.status !== 'PAYMENT_PENDING') return;
+    if (
+      order.tableId &&
+      !tables.some((t) => t.id === order.tableId && t.activeOrderId === order.id)
+    )
+      return;
     return {
-      order,
-      tables: table
-        ? [
-            {
-              ...table,
-              totalVnd: quote.totalVnd,
-              itemCount: countTableUniqueItems(quote.items),
-              guestCount: quote.order.guestCount,
-              timeSessionStatus: quote.time?.status ?? null,
-            },
-          ]
-        : [],
-      serverNowMs: now,
+      order: {
+        id: order.id,
+        displayCode: order.displayCode ?? '',
+        orderType: order.orderType,
+        status: order.status,
+        version: order.version,
+        openedAt: order.openedAt,
+        tableId: order.tableId,
+        tableName: order.tableName,
+        areaId: order.areaId,
+        areaName: order.areaName,
+        totalVnd: quote.totalVnd,
+        itemCount: quote.items.reduce((sum, item) => sum + Number(item.quantityMilli) / 1000, 0),
+        timeStatus: quote.time?.status ?? null,
+      },
+      tables,
+      serverNowMs,
     };
   }
 
   private async buildOverviewQuoteSummaries(
+    storeId: string,
+    orders: OrderRow[],
+    now: number,
+    timing: TimingCallback | undefined,
+    requestId: string | undefined,
+    attempt: number,
+  ) {
+    // The two order sources in the item and version queries each bind every ID.
+    const size = 40;
+    const summaries = await this.overviewBatch(
+      storeId,
+      orders.slice(0, size),
+      now,
+      timing,
+      requestId,
+      attempt,
+    );
+    if (!summaries) return null;
+    for (let i = size; i < orders.length; i += size) {
+      // eslint-disable-next-line no-await-in-loop -- keep large shifts within the D1 concurrency limit.
+      const next = await this.overviewBatch(
+        storeId,
+        orders.slice(i, i + size),
+        now,
+        timing,
+        requestId,
+        attempt,
+      );
+      if (!next) return null;
+      for (const [id, summary] of next) summaries.set(id, summary);
+    }
+    return summaries;
+  }
+
+  private async overviewBatch(
     storeId: string,
     orders: OrderRow[],
     now: number,
@@ -1238,6 +1251,10 @@ export class PosService {
       order: paymentSnapshot.quote.order,
       items: paymentSnapshot.quote.items,
       orderVersion: paymentSnapshot.quote.order.version,
+      tableSummaries: paymentSnapshot.tableSummary
+        ? [paymentSnapshot.tableSummary]
+        : snapshot.tableSummaries,
+      serverNowMs: paymentSnapshot.frozenAt,
       paymentSnapshot,
     };
   }
@@ -3042,10 +3059,8 @@ export class PosService {
         this.buildQuote(storeId, orderId, now, context?.projection ?? 'FULL', context?.timing),
       latestVersion: () =>
         measurePhase(context?.timing, 'quote_verify', async () => {
-          const latest =
-            (await this.repository.findOrder(storeId, orderId)) ??
-            (await this.repository.findTakeawayOrder(storeId, orderId));
-          return latest?.version ?? null;
+          const latest = await this.repository.listOrderVersions(storeId, [orderId]);
+          return latest.results[0]?.version ?? null;
         }),
       onVersionChange: ({ attempt, quotedVersion, latestVersion }) =>
         console.warn(
@@ -3461,10 +3476,13 @@ export class PosService {
     createdAt: number;
   }) {
     const quote = JSON.parse(snapshot.quoteJson) as Awaited<ReturnType<PosService['quote']>>;
-    const tables = await this.repository.listTables(snapshot.storeId);
-    const table = quote.order.tableId
-      ? tables.results.find((candidate) => candidate.id === quote.order.tableId)
+    const current = quote.order.tableId
+      ? await this.repository.findTableByOrderId(snapshot.storeId, snapshot.orderId)
       : null;
+    const table =
+      current?.id === quote.order.tableId && current.activeOrderId === snapshot.orderId
+        ? current
+        : null;
     return {
       paymentSnapshotId: snapshot.id,
       frozenAt: snapshot.createdAt,
@@ -3497,13 +3515,12 @@ export class PosService {
     now?: number;
   }) {
     const now = input.now ?? Date.now();
-    const frozenReplay = await this.repository.findPaymentSnapshotByCommand(
-      input.storeId,
-      input.idempotencyKey,
-    );
+    const [frozenReplay, replay] = await Promise.all([
+      this.repository.findPaymentSnapshotByCommand(input.storeId, input.idempotencyKey),
+      this.repository.findStopTimeCommand(input.storeId, input.idempotencyKey),
+    ]);
     if (frozenReplay)
       return this.paymentSnapshotResponse({ storeId: input.storeId, ...frozenReplay });
-    const replay = await this.repository.findStopTimeCommand(input.storeId, input.idempotencyKey);
     if (replay) {
       const active = await this.repository.findActivePaymentSnapshot(input.storeId, input.orderId);
       if (active) return this.paymentSnapshotResponse({ storeId: input.storeId, ...active });
@@ -3889,9 +3906,7 @@ export class PosService {
     deviceId?: string | null;
     now?: number;
   }) {
-    const replay =
-      (await this.repository.findCheckoutCommand(input.storeId, input.idempotencyKey)) ??
-      (await this.repository.findTakeawayCheckoutCommand(input.storeId, input.idempotencyKey));
+    const replay = await this.repository.findCheckoutCommand(input.storeId, input.idempotencyKey);
     if (replay) return this.checkoutReplayResponse(input.storeId, replay);
     const now = input.now ?? Date.now();
     let quote: Awaited<ReturnType<PosService['quote']>>;
@@ -4122,9 +4137,8 @@ export class PosService {
     } catch (error) {
       mapDatabaseError(error);
     }
-    const [completedOrder, completedTakeaway, tableSummary] = await Promise.all([
+    const [completed, tableSummary] = await Promise.all([
       this.repository.findCheckoutCommand(input.storeId, input.idempotencyKey),
-      this.repository.findTakeawayCheckoutCommand(input.storeId, input.idempotencyKey),
       quote.order.tableId
         ? this.repository.findTableByOrderId(input.storeId, input.orderId)
         : Promise.resolve(null),
@@ -4135,7 +4149,6 @@ export class PosService {
         requestId: input.requestId,
       }),
     ]);
-    const completed = completedOrder ?? completedTakeaway;
     const tableSummaries = tableSummary ? [tableSummary] : [];
     return {
       invoiceId,

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { runIdempotentAction } from '@client/features/pos/idempotent-action';
 import { ApiError } from '@client/lib/api';
@@ -51,4 +51,39 @@ describe('runIdempotentAction', () => {
     const first = await keyOfAttempt('save:f', 'body-1', new TypeError('Failed to fetch'));
     expect(await keyOfAttempt('checkout:f', 'body-1')).not.toBe(first);
   });
+});
+
+it('shares a double tap and remembers only a digest and key on a lost response', async () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal('sessionStorage', {
+    setItem: (key: string, value: string) => storage.set(key, value),
+    getItem: (key: string) => storage.get(key) ?? null,
+    removeItem: (key: string) => storage.delete(key),
+  });
+  try {
+    const keys: string[] = [];
+    const send = async (key: string) => {
+      keys.push(key);
+      throw new Error('lost');
+    };
+    const attempts = await Promise.allSettled([
+      runIdempotentAction('open:table', 'secret request', send),
+      runIdempotentAction('open:table', 'secret request', send),
+    ]);
+    expect(attempts.every((a) => a.status === 'rejected')).toBe(true);
+    expect(keys).toHaveLength(1);
+    expect(storage.size).toBe(1);
+    expect([...storage.values()].join('')).not.toContain('secret request');
+    vi.resetModules();
+    const reloaded = await import('@client/features/pos/idempotent-action');
+    const replayed = await reloaded.runIdempotentAction(
+      'open:table',
+      'secret request',
+      async (key) => key,
+    );
+    expect(replayed).toBe(keys[0]);
+    expect(storage.size).toBe(0);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

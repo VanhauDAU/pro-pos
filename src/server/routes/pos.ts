@@ -95,7 +95,9 @@ posRoutes.use('*', async (c, next) => {
     const storeId = c.get('actor').storeId;
     if (storeId) {
       c.executionCtx.waitUntil(
-        new RealtimeDispatcher(c.env).dispatchStore(storeId).catch(() => undefined),
+        new RealtimeDispatcher(c.env)
+          .dispatchStore(storeId, c.get('overviewDelta'))
+          .catch(() => undefined),
       );
     }
   }
@@ -303,6 +305,7 @@ posRoutes.get(
     headers.set('Upgrade', 'websocket');
     headers.set('Sec-WebSocket-Protocol', REALTIME_SUBPROTOCOL);
     headers.set('X-Propos-Realtime-Store', storeId);
+    headers.set('X-Propos-Realtime-Overview', c.get('principal') ? '1' : '0');
     headers.set('X-Propos-Realtime-User', actor.id);
     headers.set('X-Propos-Realtime-Session', c.get('sessionId'));
     headers.set('X-Propos-Realtime-Connection', connectionId);
@@ -748,20 +751,21 @@ posRoutes.post('/orders/open', requirePermission(...orderWorkspacePermissionKeys
   }
   if (body.promotionIds !== undefined) await assertPermission(c, 'promotion.apply');
   const actor = c.get('actor');
-  return success(
-    c,
-    await measureRequestTiming(c, 'command', () =>
-      new PosService(c.env).openOrderCommand({
-        storeId: actor.storeId!,
-        actorId: actor.id,
-        requestId: c.get('requestId'),
-        idempotencyKey: idempotencyKey(c),
-        values: body,
-        timing: (name, durationMs) => addRequestTiming(c, name, durationMs),
-      }),
-    ),
-    201,
+  const result = await measureRequestTiming(c, 'command', () =>
+    new PosService(c.env).openOrderCommand({
+      storeId: actor.storeId!,
+      actorId: actor.id,
+      requestId: c.get('requestId'),
+      idempotencyKey: idempotencyKey(c),
+      values: body,
+      timing: (name, durationMs) => addRequestTiming(c, name, durationMs),
+    }),
   );
+  c.set(
+    'overviewDelta',
+    PosService.overviewDelta(result.quote, result.tableSummaries, result.serverNowMs),
+  );
+  return success(c, result, 201);
 });
 
 posRoutes.post(
@@ -783,22 +787,24 @@ posRoutes.post(
     }
     if (body.promotionIds !== undefined) await assertPermission(c, 'promotion.apply');
     const actor = c.get('actor');
-    return success(
-      c,
-      await measureRequestTiming(c, 'command', () =>
-        new PosService(c.env).saveOrderCommand({
-          storeId: actor.storeId!,
-          actorId: actor.id,
-          requestId: c.get('requestId'),
-          idempotencyKey: idempotencyKey(c),
-          orderId: c.req.param('orderId'),
-          values: body,
-          actorSessionId: c.get('sessionId'),
-          deviceId: c.get('device')?.id ?? null,
-          timing: (name, durationMs) => addRequestTiming(c, name, durationMs),
-        }),
-      ),
+    const result = await measureRequestTiming(c, 'command', () =>
+      new PosService(c.env).saveOrderCommand({
+        storeId: actor.storeId!,
+        actorId: actor.id,
+        requestId: c.get('requestId'),
+        idempotencyKey: idempotencyKey(c),
+        orderId: c.req.param('orderId'),
+        values: body,
+        actorSessionId: c.get('sessionId'),
+        deviceId: c.get('device')?.id ?? null,
+        timing: (name, durationMs) => addRequestTiming(c, name, durationMs),
+      }),
     );
+    c.set(
+      'overviewDelta',
+      PosService.overviewDelta(result.quote, result.tableSummaries, result.serverNowMs),
+    );
+    return success(c, result);
   },
 );
 
@@ -1175,19 +1181,25 @@ posRoutes.patch('/orders/:orderId/time/range', requirePermission('time.adjust'),
 posRoutes.post('/orders/:orderId/stop-time', requirePermission('checkout.complete'), async (c) => {
   const body = await parseJson(c.req.raw, stopTimeSchema);
   const actor = c.get('actor');
-  return success(
-    c,
-    await new PosService(c.env).stopTimeForCheckout({
-      storeId: actor.storeId!,
-      actorId: actor.id,
-      requestId: c.get('requestId'),
-      idempotencyKey: idempotencyKey(c),
-      orderId: c.req.param('orderId'),
-      expectedOrderVersion: body.expectedOrderVersion,
-      actorSessionId: c.get('sessionId'),
-      deviceId: c.get('device')?.id ?? null,
-    }),
+  const result = await new PosService(c.env).stopTimeForCheckout({
+    storeId: actor.storeId!,
+    actorId: actor.id,
+    requestId: c.get('requestId'),
+    idempotencyKey: idempotencyKey(c),
+    orderId: c.req.param('orderId'),
+    expectedOrderVersion: body.expectedOrderVersion,
+    actorSessionId: c.get('sessionId'),
+    deviceId: c.get('device')?.id ?? null,
+  });
+  c.set(
+    'overviewDelta',
+    PosService.overviewDelta(
+      result.quote,
+      result.tableSummary ? [result.tableSummary] : [],
+      result.frozenAt,
+    ),
   );
+  return success(c, result);
 });
 
 posRoutes.post(
@@ -1238,6 +1250,13 @@ posRoutes.post('/orders/:orderId/checkout', requirePermission('checkout.complete
     const orderData = result.order;
     const tableSummaries = 'tableSummaries' in result ? result.tableSummaries : [];
     const isTakeaway = orderData.orderType === 'TAKEAWAY';
+    if (isTakeaway || tableSummaries.some((t) => t.id === orderData.tableId && !t.activeOrderId)) {
+      c.set('overviewDelta', {
+        closedOrderId: result.orderId,
+        tables: tableSummaries.map((t) => ({ ...t, totalVnd: 0, itemCount: 0 })),
+        serverNowMs: Date.now(),
+      });
+    }
     const table = tableSummaries?.[0];
     const tableName = table
       ? `${table.name}${table.areaName ? ` (${table.areaName})` : ''}`

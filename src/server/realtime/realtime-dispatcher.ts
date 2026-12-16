@@ -1,5 +1,5 @@
 import { RealtimeRepository } from '@server/repositories/realtime-repository';
-import { PosService } from '@server/services/pos-service';
+import type { PosOverviewDelta } from '@contracts/pos';
 import type { RealtimeEventV1 } from '@contracts/realtime';
 
 function errorText(error: unknown) {
@@ -13,12 +13,12 @@ export class RealtimeDispatcher {
     this.repository = new RealtimeRepository(env.DB);
   }
 
-  async dispatchStore(storeId: string) {
+  async dispatchStore(storeId: string, delta?: PosOverviewDelta) {
     if (!(await this.repository.isEnabled(storeId))) return { published: 0, disabled: true };
     let events = await this.repository.listPendingForStore(storeId);
     if (events.length === 0) return { published: 0, disabled: false };
-    if (await this.repository.deltasEnabled(storeId)) {
-      events = await this.attachOverviewDeltas(storeId, events);
+    if (delta && (await this.repository.deltasEnabled(storeId))) {
+      events = events.map((event) => attachOverviewDelta(event, delta));
     }
     const eventIds = events.map((event) => event.eventId);
     const startedAt = Date.now();
@@ -56,35 +56,29 @@ export class RealtimeDispatcher {
     }
   }
 
-  private async attachOverviewDeltas(storeId: string, events: RealtimeEventV1[]) {
-    const service = new PosService(this.env);
-    const byOrder = new Map<string, Promise<RealtimeEventV1['data']['overviewDelta']>>();
-    const deltaFor = (event: RealtimeEventV1) => {
-      let pending = byOrder.get(event.aggregate.id);
-      if (!pending) {
-        pending = service
-          .realtimeOverviewDelta(
-            storeId,
-            event.aggregate.id,
-            event.type === 'pos.order.closed',
-            Date.now(),
-          )
-          .catch(() => undefined);
-        byOrder.set(event.aggregate.id, pending);
-      }
-      return pending;
-    };
-    return Promise.all(
-      events.map(async (event) => {
-        if (!event.type.startsWith('pos.order.')) return event;
-        const overviewDelta = await deltaFor(event);
-        return overviewDelta ? { ...event, data: { ...event.data, overviewDelta } } : event;
-      }),
-    );
-  }
-
   async dispatchPendingStores() {
     const stores = await this.repository.listPendingStores();
     return Promise.allSettled(stores.map((store) => this.dispatchStore(store.storeId)));
   }
+}
+
+// A flush may contain unrelated events or several versions of the same order.
+// Events without a matching snapshot keep their normal refetch behavior.
+export function attachOverviewDelta(
+  event: RealtimeEventV1,
+  delta: PosOverviewDelta,
+): RealtimeEventV1 {
+  if (event.aggregate.type !== 'ORDER' || event.data.reason === 'TABLE_TRANSFERRED') return event;
+  if (event.type === 'pos.order.closed') {
+    if (delta.closedOrderId !== event.aggregate.id || delta.tables?.some((t) => t.activeOrderId))
+      return event;
+  } else if (
+    !delta.order ||
+    delta.order.id !== event.aggregate.id ||
+    delta.order.version !== event.aggregate.version
+  )
+    return event;
+  if (event.data.affectedTableIds?.some((id) => !delta.tables?.some((t) => t.id === id)))
+    return event;
+  return { ...event, data: { ...event.data, overviewDelta: delta } };
 }

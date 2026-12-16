@@ -1,3 +1,5 @@
+import type { PosOverviewDelta } from '@contracts/pos';
+
 export interface RequestPrincipal {
   actor: {
     id: string;
@@ -19,6 +21,7 @@ export interface RequestPrincipal {
 
 export interface AppVariables {
   requestId: string;
+  overviewDelta: PosOverviewDelta | undefined;
   actionId: string | null;
   requestTimings: Record<string, number>;
   actor: RequestPrincipal['actor'];

@@ -21,7 +21,7 @@ function mergeTables(current: PosOverviewTable[], incoming: PosOverviewTable[]) 
 
 function mergeOrder(current: PosOverviewOrder[], incoming: PosOverviewOrder) {
   const index = current.findIndex((order) => order.id === incoming.id);
-  if (index < 0) return [...current, incoming];
+  if (index < 0) return [incoming, ...current];
   return current.map((order, orderIndex) =>
     orderIndex === index && incoming.version >= order.version ? incoming : order,
   );
@@ -32,6 +32,31 @@ export function mergePosOverviewDelta(
   delta: PosOverviewDelta,
 ): OverviewDeltaMergeResult {
   if (!current) return { complete: false, snapshot: current };
+  const changed = delta.tables ?? [];
+  for (const table of changed) {
+    const previous = current.tables.find((t) => t.id === table.id);
+    if (
+      !previous ||
+      previous.version > table.version ||
+      (previous.activeOrderId &&
+        previous.activeOrderId !== table.activeOrderId &&
+        previous.activeOrderId !== delta.closedOrderId)
+    ) {
+      return { complete: false, snapshot: current };
+    }
+  }
+  const priorTable = current.tables.find(
+    (t) => t.activeOrderId && t.activeOrderId === (delta.closedOrderId ?? delta.order?.id),
+  );
+  if (
+    (priorTable && !changed.some((table) => table.id === priorTable.id)) ||
+    (delta.order?.tableId &&
+      !changed.some(
+        (table) => table.id === delta.order?.tableId && table.activeOrderId === delta.order?.id,
+      ))
+  ) {
+    return { complete: false, snapshot: current };
+  }
   const existingOrder = delta.order
     ? current.orders.find((order) => order.id === delta.order!.id)
     : undefined;

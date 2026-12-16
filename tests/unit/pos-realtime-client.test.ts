@@ -464,6 +464,64 @@ describe('PosRealtimeClient connection lifecycle', () => {
     );
   });
 
+  it('updates a second register without reloading the table list and refreshes its open quote', async () => {
+    const queryClient = new QueryClient();
+    const invalidations = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined);
+    const order = { id: 'order-1', version: 1, orderType: 'DINE_IN', tableId: 'a', totalVnd: 1000 };
+    const table = {
+      id: 'a',
+      activeOrderId: order.id,
+      version: 1,
+      status: 'OCCUPIED' as const,
+      name: 'A',
+      areaId: 'area',
+      areaName: 'A',
+      areaSortOrder: 0,
+      sortOrder: 0,
+      occupiedSince: 1,
+    };
+    queryClient.setQueryData(['pos-overview'], {
+      orders: [order],
+      tables: [table],
+      serverNowMs: 100,
+    });
+    const client = new PosRealtimeClient('store-1', queryClient, vi.fn(), vi.fn());
+    const event = orderEvent(1);
+    event.aggregate.version = 2;
+    event.topics = ['pos.orders', 'pos.tables', 'pos.order:order-1'];
+    event.data.overviewDelta = {
+      order: {
+        ...order,
+        orderType: 'DINE_IN',
+        version: 2,
+        totalVnd: 2000,
+        displayCode: 'A',
+        openedAt: 1,
+        itemCount: 2,
+        status: 'OPEN',
+      },
+      tables: [{ ...table, totalVnd: 2000 }],
+      serverNowMs: 200,
+    };
+    client.receiveBroadcastEvents([event]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(queryClient.getQueryData(['pos-overview'])).toMatchObject({
+      tables: [{ totalVnd: 2000 }],
+      orders: [{ version: 2, totalVnd: 2000 }],
+    });
+    expect(invalidations).not.toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ['pos-overview'] }),
+    );
+    expect(invalidations).not.toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ['pos-tables'] }),
+    );
+    expect(invalidations).toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ['pos-order-quote', 'order-1'] }),
+    );
+    client.stop();
+    queryClient.clear();
+  });
+
   it('a follower tab catches up after the leader resynchronized', () => {
     sessionStorage.setItem('propos:realtime:store-1:cursor', '4');
     const queryClient = new QueryClient();

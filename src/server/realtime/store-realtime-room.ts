@@ -17,6 +17,7 @@ export interface RealtimeConnectionAttachment {
   connectedAt: number;
   reauthAt: number;
   clientVersion: string;
+  canReceiveOverview?: boolean;
 }
 
 function tag(kind: 'user' | 'session' | 'device', id: string) {
@@ -101,6 +102,7 @@ export class StoreRealtimeRoom extends DurableObject<CloudflareBindings> {
       deviceId,
       connectedAt: Date.now(),
       reauthAt,
+      canReceiveOverview: request.headers.get('X-Propos-Realtime-Overview') === '1',
       clientVersion: request.headers.get('X-Propos-Realtime-Client-Version') ?? 'unknown',
     };
     const tags = [tag('user', userId), tag('session', sessionId)];
@@ -169,6 +171,7 @@ export class StoreRealtimeRoom extends DurableObject<CloudflareBindings> {
     if (fresh.length > 0) {
       const frame: RealtimeServerFrame = { type: 'events', events: fresh };
       const payload = JSON.stringify(frame);
+      let withoutOverview: string | undefined;
       for (const ws of this.ctx.getWebSockets()) {
         const attachment = ws.deserializeAttachment() as RealtimeConnectionAttachment | null;
         if (!attachment || attachment.storeId !== storeId || attachment.reauthAt <= now) {
@@ -176,7 +179,13 @@ export class StoreRealtimeRoom extends DurableObject<CloudflareBindings> {
           continue;
         }
         try {
-          ws.send(payload);
+          if (attachment.canReceiveOverview) ws.send(payload);
+          else {
+            withoutOverview ??= JSON.stringify(frame, (key, value) =>
+              key === 'overviewDelta' ? undefined : value,
+            );
+            ws.send(withoutOverview);
+          }
           deliveredConnections += 1;
         } catch {
           ws.close(1011, 'Realtime delivery failed');

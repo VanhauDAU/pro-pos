@@ -1163,7 +1163,7 @@ export class PosRepository {
                 COALESCE((
                   SELECT sc.enabled FROM store_capabilities sc
                   WHERE sc.store_id = s.id AND sc.capability = 'POS_REALTIME_DELTAS_V2' LIMIT 1
-                ), 0) AS posRealtimeDeltasV2Enabled
+                ), 1) AS posRealtimeDeltasV2Enabled
          FROM stores s
          JOIN store_memberships sm ON sm.store_id = s.id AND sm.user_id = ?
            AND sm.status = 'ACTIVE' AND sm.deleted_at IS NULL
@@ -2384,9 +2384,12 @@ export class PosRepository {
       .prepare(
         `SELECT invoice_id AS invoiceId, payment_id AS paymentId, order_id AS orderId,
                 invoice_display_code AS displayCode, total, method
-         FROM checkout_commands WHERE store_id = ? AND id = ? LIMIT 1`,
+         FROM checkout_commands WHERE store_id = ? AND id = ?
+         UNION ALL
+         SELECT invoice_id, payment_id, order_id, invoice_display_code, total, method
+         FROM takeaway_checkout_commands WHERE store_id = ? AND id = ? LIMIT 1`,
       )
-      .bind(storeId, idempotencyKey)
+      .bind(storeId, idempotencyKey, storeId, idempotencyKey)
       .first<{
         invoiceId: string;
         paymentId: string;
@@ -2497,24 +2500,6 @@ export class PosRepository {
     }
     statements.push(...(input.additionalStatements ?? []));
     await this.db.batch(statements);
-  }
-
-  findTakeawayCheckoutCommand(storeId: string, idempotencyKey: string) {
-    return this.db
-      .prepare(
-        `SELECT invoice_id AS invoiceId, payment_id AS paymentId, order_id AS orderId,
-                invoice_display_code AS displayCode, total, method
-         FROM takeaway_checkout_commands WHERE store_id = ? AND id = ? LIMIT 1`,
-      )
-      .bind(storeId, idempotencyKey)
-      .first<{
-        invoiceId: string;
-        paymentId: string;
-        orderId: string;
-        displayCode: string;
-        total: number;
-        method: 'CASH' | 'BANK_TRANSFER';
-      }>();
   }
 
   executeTakeawayCheckout(input: {

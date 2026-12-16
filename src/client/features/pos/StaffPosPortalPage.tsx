@@ -1157,7 +1157,7 @@ function idempotentJsonRequest<T>(
   path: string,
   body: unknown,
 ): Promise<T> {
-  return runIdempotentAction(scope, `${path}\n${JSON.stringify(body)}`, (key) =>
+  return runIdempotentAction(scope, `${csrfToken}\n${path}\n${JSON.stringify(body)}`, (key) =>
     jsonRequest<T>(path, body, {
       headers: { 'X-CSRF-Token': csrfToken, 'Idempotency-Key': key },
     }),
@@ -4886,6 +4886,31 @@ function OrderEditor({
 
   const hasPendingSavedItemChanges = () => updatedItemsPayload().length > 0;
 
+  // A new order has no server ID yet. Isolate it to this tab, employee, store,
+  // device and table. Never submit a recovered draft without confirmation.
+  const draftKey = isNew
+    ? `propos:new-draft:${JSON.stringify([auth.actor?.storeId, auth.actor?.id, auth.device?.id, orderType, preselectedTableId])}`
+    : `propos:order-draft:${orderId}`;
+  const draftRevision = useRef(0);
+  const forgetDraft = () => {
+    draftRevision.current++;
+    try {
+      (isNew ? sessionStorage : localStorage).removeItem(draftKey);
+    } catch {
+      /* Storage is optional. */
+    }
+  };
+
+  const changeNewOrderType = (nextType: 'DINE_IN' | 'TAKEAWAY') => {
+    if (nextType === orderType) return;
+    forgetDraft();
+    setOrderType(nextType);
+    const next = new URLSearchParams(searchParams);
+    next.set('type', nextType);
+    if (nextType === 'TAKEAWAY') next.delete('tableId');
+    setSearchParams(next, { replace: true });
+  };
+
   const clearOrderDraft = () => {
     draftRestoreModalRef.current?.destroy();
     draftRestoreModalRef.current = null;
@@ -4894,13 +4919,7 @@ function OrderEditor({
     setModifiedItemDetails({});
     setConflictingSavedItemIds(new Set());
     draftBaseVersionRef.current = null;
-    if (!isNew && orderId) {
-      try {
-        localStorage.removeItem(`propos:order-draft:${orderId}`);
-      } catch {
-        // Local recovery is best-effort only.
-      }
-    }
+    forgetDraft();
   };
 
   const applyOrderMutationSnapshot = (snapshot: OrderMutationSnapshot) => {
@@ -5107,12 +5126,6 @@ function OrderEditor({
   }, [orderId]);
 
   const catalog = useQuery(posCatalogQueryOptions);
-  const tables = useQuery({
-    queryKey: ['pos-tables'],
-    queryFn: ({ signal }) => apiRequest<PosTable[]>('/api/v1/pos/tables', { signal }),
-    staleTime: 5 * 60_000,
-    refetchOnMount: false,
-  });
   const quote = useQuery(
     orderQuoteQueryOptions<OrderQuote>({
       orderId: orderId ?? '',
@@ -5121,43 +5134,40 @@ function OrderEditor({
       projection: 'editor',
     }),
   );
+  const tables = useQuery({
+    queryKey: ['pos-tables'],
+    queryFn: ({ signal }) => apiRequest<PosTable[]>('/api/v1/pos/tables', { signal }),
+    enabled:
+      tableModalOpen ||
+      transferOpen ||
+      (isNew ? orderType === 'DINE_IN' : quote.data?.order.orderType === 'DINE_IN'),
+    staleTime: 5 * 60_000,
+    refetchOnMount: (query) => query.state.isInvalidated,
+  });
   useClosedOrderExit({
     orderId: isNew ? undefined : orderId,
     order: quote.data?.order,
     onExit: clearOrderDraft,
   });
   const [verifiedQuoteOrderId, setVerifiedQuoteOrderId] = useState<string | null>(null);
+  const verifiedNow =
+    !isNew &&
+    orderId &&
+    quoteIsVerifiedForInteraction({
+      orderId,
+      quote: quote.data,
+      isSuccess: quote.isSuccess,
+      isFetching: quote.isFetching,
+      isRefetchError: quote.isRefetchError,
+      isFetchedAfterMount: quote.isFetchedAfterMount,
+      isStale: quote.isStale,
+      dataUpdatedAt: quote.dataUpdatedAt,
+      realtimeStatus,
+    });
   useEffect(() => {
-    if (
-      !isNew &&
-      orderId &&
-      quoteIsVerifiedForInteraction({
-        orderId,
-        quote: quote.data,
-        isSuccess: quote.isSuccess,
-        isFetching: quote.isFetching,
-        isRefetchError: quote.isRefetchError,
-        isFetchedAfterMount: quote.isFetchedAfterMount,
-        isStale: quote.isStale,
-        dataUpdatedAt: quote.dataUpdatedAt,
-        realtimeStatus,
-      })
-    ) {
-      setVerifiedQuoteOrderId(orderId);
-    }
-  }, [
-    isNew,
-    orderId,
-    quote.data?.order.id,
-    quote.isFetchedAfterMount,
-    quote.isFetching,
-    quote.isRefetchError,
-    quote.isStale,
-    quote.isSuccess,
-    quote.dataUpdatedAt,
-    realtimeStatus,
-  ]);
-  const quoteReady = isNew || (Boolean(orderId) && verifiedQuoteOrderId === orderId);
+    if (verifiedNow && orderId) setVerifiedQuoteOrderId(orderId);
+  }, [verifiedNow, orderId]);
+  const quoteReady = verifiedNow || isNew || (Boolean(orderId) && verifiedQuoteOrderId === orderId);
   useEffect(() => {
     if (quoteReady) finishPosInteraction('order-verified', 'TAP_TO_VERIFIED', 'ORDER');
   }, [quoteReady]);
@@ -5244,99 +5254,143 @@ function OrderEditor({
   }, [modifiedItemQuantities, quote.data]);
 
   useEffect(() => {
-    if (
-      isNew ||
-      !orderId ||
-      !quote.data ||
-      closedOrderExit(orderId, quote.data.order) ||
-      restoredDraftOrderRef.current === orderId
-    )
-      return;
-    restoredDraftOrderRef.current = orderId;
+    if (!isNew && (!orderId || !quote.data || closedOrderExit(orderId, quote.data.order))) return;
+    if (restoredDraftOrderRef.current === draftKey) return;
+    restoredDraftOrderRef.current = draftKey;
+    if (isNew && draftLines.length) return;
     try {
-      const raw = localStorage.getItem(`propos:order-draft:${orderId}`);
+      const raw = (isNew ? sessionStorage : localStorage).getItem(draftKey);
       if (!raw) return;
       const saved = JSON.parse(raw) as {
         baseVersion?: number;
         draftLines?: DraftLine[];
         modifiedItemQuantities?: Record<string, number>;
         modifiedItemDetails?: Record<string, PendingSavedItemEdit>;
+        savedAt: number;
+        orderNote?: string;
+        guestCount?: number;
+        promotionIds?: string[] | null;
       };
-      const hasDraft =
-        (saved.draftLines?.length ?? 0) > 0 ||
-        Object.keys(saved.modifiedItemQuantities ?? {}).length > 0 ||
-        Object.keys(saved.modifiedItemDetails ?? {}).length > 0;
-      if (!hasDraft) return;
+      if (isNew && !(Date.now() - saved.savedAt < 12 * 60 * 60_000)) {
+        forgetDraft();
+        return;
+      }
+      if (
+        !saved.draftLines?.length &&
+        !Object.keys(saved.modifiedItemQuantities ?? {}).length &&
+        !Object.keys(saved.modifiedItemDetails ?? {}).length
+      )
+        return;
+      if (
+        !Array.isArray(saved.draftLines) ||
+        saved.draftLines.some(
+          (line) =>
+            !line?.product?.productId || !line.variant?.id || !Number.isFinite(line.quantityMilli),
+        )
+      ) {
+        forgetDraft();
+        return;
+      }
       draftRestoreModalRef.current = Modal.confirm({
         title: 'Khôi phục thay đổi chưa lưu?',
-        content:
-          saved.baseVersion === quote.data.order.version
+        content: isNew
+          ? 'Còn món chưa lưu trong đơn mới. Kiểm tra món và thông tin khách trước khi lưu.'
+          : saved.baseVersion === quote.data?.order.version
             ? 'Thiết bị này còn một đợt gọi món chưa lưu.'
             : 'Đơn đã thay đổi từ thiết bị khác. Nháp sẽ được giữ để bạn đối chiếu lại trước khi lưu.',
         okText: 'Tiếp tục nháp',
         cancelText: 'Bỏ nháp',
         onOk: () => {
+          draftRestoreModalRef.current = null;
           setDraftLines(saved.draftLines ?? []);
-          setModifiedItemQuantities(saved.modifiedItemQuantities ?? {});
-          setModifiedItemDetails(saved.modifiedItemDetails ?? {});
-          draftBaseVersionRef.current = saved.baseVersion ?? quote.data!.order.version;
+          if (isNew) {
+            setOrderNote(saved.orderNote ?? '');
+            setGuestCount(saved.guestCount ?? 1);
+            setManualPromotionIds(saved.promotionIds ?? null);
+          } else {
+            setModifiedItemQuantities(saved.modifiedItemQuantities ?? {});
+            setModifiedItemDetails(saved.modifiedItemDetails ?? {});
+            draftBaseVersionRef.current = saved.baseVersion ?? quote.data!.order.version;
+          }
         },
-        onCancel: () => localStorage.removeItem(`propos:order-draft:${orderId}`),
+        onCancel: () => {
+          draftRestoreModalRef.current = null;
+          forgetDraft();
+        },
       });
     } catch {
-      localStorage.removeItem(`propos:order-draft:${orderId}`);
+      forgetDraft();
     }
-  }, [isNew, orderId, quote.data]);
+  }, [draftKey, orderId, isNew, quote.data, draftLines.length]);
+
+  useEffect(
+    () => () => {
+      draftRestoreModalRef.current?.destroy();
+      draftRestoreModalRef.current = null;
+      restoredDraftOrderRef.current = null;
+    },
+    [draftKey],
+  );
 
   useEffect(() => {
-    if (
-      isNew ||
-      !orderId ||
-      !quote.data ||
-      closedOrderExit(orderId, quote.data.order) ||
-      restoredDraftOrderRef.current !== orderId
-    ) {
-      return;
-    }
-    const hasItemDraft =
-      draftLines.length > 0 ||
-      Object.keys(modifiedItemQuantities).length > 0 ||
-      Object.keys(modifiedItemDetails).length > 0;
+    if (!isNew && (!orderId || !quote.data || closedOrderExit(orderId, quote.data.order))) return;
+    if (restoredDraftOrderRef.current !== draftKey || draftRestoreModalRef.current) return;
+    const revision = draftRevision.current;
     const persistDraft = () => {
+      if (revision !== draftRevision.current || draftRestoreModalRef.current) return;
       try {
-        if (!hasItemDraft) {
-          localStorage.removeItem(`propos:order-draft:${orderId}`);
+        const storage = isNew ? sessionStorage : localStorage;
+        if (
+          !draftLines.length &&
+          !Object.keys(modifiedItemQuantities).length &&
+          !Object.keys(modifiedItemDetails).length
+        ) {
+          storage.removeItem(draftKey);
           draftBaseVersionRef.current = null;
           return;
         }
-        draftBaseVersionRef.current ??= quote.data.order.version;
-        localStorage.setItem(
-          `propos:order-draft:${orderId}`,
+        if (!isNew) draftBaseVersionRef.current ??= quote.data!.order.version;
+        storage.setItem(
+          draftKey,
           JSON.stringify({
-            baseVersion: draftBaseVersionRef.current,
             draftLines,
-            modifiedItemQuantities,
-            modifiedItemDetails,
             savedAt: Date.now(),
+            ...(isNew
+              ? { orderNote, guestCount, promotionIds: manualPromotionIds }
+              : {
+                  baseVersion: draftBaseVersionRef.current,
+                  modifiedItemQuantities,
+                  modifiedItemDetails,
+                }),
           }),
         );
       } catch {
-        // Local recovery is best-effort only.
+        /* A restricted browser must still be able to take orders. */
       }
     };
     const timer = window.setTimeout(persistDraft, 200);
-    const onPageHide = () => persistDraft();
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') persistDraft();
     };
-    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pagehide', persistDraft);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.clearTimeout(timer);
-      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pagehide', persistDraft);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [draftLines, isNew, modifiedItemDetails, modifiedItemQuantities, orderId, quote.data]);
+  }, [
+    draftKey,
+    draftLines,
+    isNew,
+    modifiedItemDetails,
+    modifiedItemQuantities,
+    orderId,
+    quote.data,
+    orderNote,
+    guestCount,
+    manualPromotionIds,
+  ]);
   const paymentSnapshotV2Enabled = staffContext.data?.capabilities?.posPaymentSnapshotV2 !== false;
 
   const selectedTable = useMemo(
@@ -5895,7 +5949,7 @@ function OrderEditor({
     variantId?: string,
   ) => {
     // Only animate on desktop & tablet (skip on small mobile screens as requested)
-    if (typeof window === 'undefined' || window.innerWidth < 640) return;
+    if (typeof window === 'undefined' || isMobile || prefersReducedMotion()) return;
 
     const target = ('currentTarget' in e ? e.currentTarget : e) as HTMLElement;
     if (!target || typeof target.getBoundingClientRect !== 'function') return;
@@ -6086,6 +6140,7 @@ function OrderEditor({
   };
 
   const completeCreatedOrderV1 = async (createdOrderId: string, checkoutAfterSave: boolean) => {
+    clearOrderDraft();
     void queryClient.invalidateQueries({ queryKey: ['pos-overview'] });
     void queryClient.invalidateQueries({ queryKey: ['pos-orders-list'] });
     void queryClient.invalidateQueries({ queryKey: ['pos-tables'] });
@@ -6535,7 +6590,9 @@ function OrderEditor({
           let currentQuote = quote.data;
           if (hasPendingChanges) {
             if (commandsV2Enabled) {
-              const saved = await jsonRequest<OrderMutationSnapshot>(
+              const saved = await idempotentJsonRequest<OrderMutationSnapshot>(
+                `save:${quote.data.order.id}`,
+                csrf,
                 `/api/v1/pos/orders/${quote.data.order.id}/save`,
                 {
                   expectedOrderVersion: quote.data.order.version,
@@ -6544,7 +6601,6 @@ function OrderEditor({
                   updatedItems: updatedItemsPayload(),
                   ...(manualPromotionIds === null ? {} : { promotionIds: manualPromotionIds }),
                 },
-                { headers: mutationHeaders(csrf) },
               );
               applyOrderMutationSnapshot(saved);
               currentQuote = saved.quote;
@@ -6566,10 +6622,11 @@ function OrderEditor({
               queryClient.setQueryData(['pos-order-quote', quote.data.order.id], currentQuote);
             }
           }
-          const result = await jsonRequest<PaymentSnapshotResult>(
+          const result = await idempotentJsonRequest<PaymentSnapshotResult>(
+            `stop:${currentQuote.order.id}`,
+            csrf,
             `/api/v1/pos/orders/${currentQuote.order.id}/stop-time`,
             { expectedOrderVersion: currentQuote.order.version },
-            { headers: mutationHeaders(csrf) },
           );
           const pendingQuote: OrderQuote = {
             ...result.quote,
@@ -7383,6 +7440,12 @@ function OrderEditor({
   };
 
   if (!quoteReady) {
+    const cachedItems =
+      quote.data?.order.id === orderId &&
+      quote.data?.order.status === 'OPEN' &&
+      Date.now() - quote.dataUpdatedAt < 120000
+        ? quote.data.items
+        : undefined;
     const failed = !quote.isFetching && (quote.isError || quote.isRefetchError);
     return (
       <motion.div
@@ -7428,16 +7491,36 @@ function OrderEditor({
               <Skeleton.Input active block size="large" />
             </header>
             <div className="staff-order-opening__body">
-              <section className="staff-order-opening__catalog" aria-hidden="true">
-                {Array.from({ length: 8 }, (_, index) => (
-                  <div className="staff-order-opening__product" key={index}>
-                    <Skeleton.Image active />
-                    <Skeleton active title={{ width: '72%' }} paragraph={{ rows: 1 }} />
+              {!isMobile && (
+                <section className="staff-order-opening__catalog" aria-hidden="true">
+                  {Array.from({ length: 8 }, (_, index) => (
+                    <div className="staff-order-opening__product" key={index}>
+                      <Skeleton.Image active />
+                      <Skeleton active title={{ width: '72%' }} paragraph={{ rows: 1 }} />
+                    </div>
+                  ))}
+                </section>
+              )}
+              <aside className="staff-order-opening__cart">
+                {cachedItems?.length ? (
+                  <div className="staff-order-opening__cached">
+                    <strong>Món đã lưu lần trước</strong>
+                    {cachedItems.slice(0, 6).map((item) => (
+                      <div key={item.id}>
+                        <span>
+                          {item.productName}
+                          {item.variantName && isCustomVariantName(item.variantName)
+                            ? ` · ${item.variantName}`
+                            : ''}
+                        </span>
+                        <b>× {formatDecimal(item.quantityMilli / 1000)}</b>
+                      </div>
+                    ))}
+                    {cachedItems.length > 6 && <small>+{cachedItems.length - 6} dòng món</small>}
                   </div>
-                ))}
-              </section>
-              <aside className="staff-order-opening__cart" aria-hidden="true">
-                <Skeleton active title={{ width: '44%' }} paragraph={{ rows: 6 }} />
+                ) : (
+                  <Skeleton active title={{ width: '44%' }} paragraph={{ rows: 6 }} />
+                )}
                 <Skeleton.Button active block size="large" />
               </aside>
             </div>
@@ -7930,17 +8013,7 @@ function OrderEditor({
                       return;
                     }
                     const nextType = orderType === 'DINE_IN' ? 'TAKEAWAY' : 'DINE_IN';
-                    setOrderType(nextType);
-                    if (nextType === 'TAKEAWAY') {
-                      setSearchParams(
-                        (prev) => {
-                          const next = new URLSearchParams(prev);
-                          next.delete('tableId');
-                          return next;
-                        },
-                        { replace: true },
-                      );
-                    }
+                    changeNewOrderType(nextType);
                   }}
                 >
                   <ShopOutlined className="staff-order-chip__icon" />
@@ -8640,17 +8713,7 @@ function OrderEditor({
                 disabled={!isNew}
                 onChange={(value) => {
                   const nextType = value as 'DINE_IN' | 'TAKEAWAY';
-                  setOrderType(nextType);
-                  if (nextType === 'TAKEAWAY') {
-                    setSearchParams(
-                      (prev) => {
-                        const next = new URLSearchParams(prev);
-                        next.delete('tableId');
-                        return next;
-                      },
-                      { replace: true },
-                    );
-                  }
+                  changeNewOrderType(nextType);
                 }}
                 aria-label="Loại đơn"
                 title={
@@ -9800,10 +9863,12 @@ function OrderEditor({
               (prev) => {
                 const next = new URLSearchParams(prev);
                 next.set('tableId', table.id);
+                next.set('type', 'DINE_IN');
                 return next;
               },
               { replace: true },
             );
+            forgetDraft();
             setOrderType('DINE_IN');
             setTableModalOpen(false);
           }
@@ -10606,9 +10671,7 @@ function OrderEditor({
               className="staff-confirm-discard-btn staff-confirm-discard-btn--confirm"
               onClick={() => {
                 setDiscardModalOpen(false);
-                void queryClient.invalidateQueries({ queryKey: ['pos-overview'] });
-                void queryClient.invalidateQueries({ queryKey: ['pos-orders-list'] });
-                void queryClient.invalidateQueries({ queryKey: ['pos-tables'] });
+                clearOrderDraft();
                 if (orderType === 'TAKEAWAY' || quote.data?.order.orderType === 'TAKEAWAY') {
                   navigate('/pos/areas?tab=takeaway', { state: { selectedArea: '__TAKEAWAY__' } });
                 } else {
@@ -11410,34 +11473,21 @@ function PaymentPage({
     }),
   );
   const [verifiedQuoteOrderId, setVerifiedQuoteOrderId] = useState<string | null>(null);
-  useEffect(() => {
-    if (
-      quoteIsVerifiedForInteraction({
-        orderId,
-        quote: quote.data,
-        isSuccess: quote.isSuccess,
-        isFetching: quote.isFetching,
-        isRefetchError: quote.isRefetchError,
-        isFetchedAfterMount: quote.isFetchedAfterMount,
-        isStale: quote.isStale,
-        dataUpdatedAt: quote.dataUpdatedAt,
-        realtimeStatus,
-      })
-    ) {
-      setVerifiedQuoteOrderId(orderId);
-    }
-  }, [
+  const verifiedNow = quoteIsVerifiedForInteraction({
     orderId,
-    quote.data?.order.id,
-    quote.isFetchedAfterMount,
-    quote.isFetching,
-    quote.isRefetchError,
-    quote.isStale,
-    quote.isSuccess,
-    quote.dataUpdatedAt,
+    quote: quote.data,
+    isSuccess: quote.isSuccess,
+    isFetching: quote.isFetching,
+    isRefetchError: quote.isRefetchError,
+    isFetchedAfterMount: quote.isFetchedAfterMount,
+    isStale: quote.isStale,
+    dataUpdatedAt: quote.dataUpdatedAt,
     realtimeStatus,
-  ]);
-  const quoteReady = verifiedQuoteOrderId === orderId;
+  });
+  useEffect(() => {
+    if (verifiedNow && orderId) setVerifiedQuoteOrderId(orderId);
+  }, [verifiedNow, orderId]);
+  const quoteReady = verifiedNow || verifiedQuoteOrderId === orderId;
   useEffect(() => {
     if (quoteReady) finishPosInteraction('payment-verified', 'TAP_TO_VERIFIED', 'PAYMENT');
   }, [quoteReady]);
@@ -11489,9 +11539,13 @@ function PaymentPage({
       if (completionInFlightRef.current) return;
       completionInFlightRef.current = true;
       clearPaymentPageActive(completedOrder.id);
-      queryClient.removeQueries({ queryKey: ['pos-order-quote', completedOrder.id] });
+      // The outgoing editor stays mounted during its exit animation. Removing an
+      // observed query here makes it fetch the paid order again before unmount.
+      void queryClient.invalidateQueries({
+        queryKey: ['pos-order-quote', completedOrder.id],
+        refetchType: 'none',
+      });
       queryClient.removeQueries({ queryKey: ['pos-payment-snapshot', completedOrder.id] });
-      void queryClient.invalidateQueries({ queryKey: ['pos-overview'], refetchType: 'none' });
       setPaymentSuccessData(null);
       completionInFlightRef.current = false;
       if (completedOrder.orderType === 'TAKEAWAY') {
@@ -11677,10 +11731,11 @@ function PaymentPage({
     setPreparingCheckout(true);
     setPrepareCheckoutError(null);
 
-    void jsonRequest<PaymentSnapshotResult>(
+    void idempotentJsonRequest<PaymentSnapshotResult>(
+      `stop:${currentQuote.order.id}`,
+      csrf,
       `/api/v1/pos/orders/${currentQuote.order.id}/stop-time`,
       { expectedOrderVersion: currentQuote.order.version },
-      { headers: mutationHeaders(csrf) },
     )
       .then(async (result) => {
         if (returningToOrderRef.current) return;
@@ -11939,6 +11994,9 @@ function PaymentPage({
       queryClient.setQueryData<PosOverviewOrder[]>(['pos-orders-list'], (cached) =>
         cached?.filter((order) => order.id !== quote.data!.order.id),
       );
+      if (quote.data.order.tableId && !changedTables.has(quote.data.order.tableId)) {
+        void queryClient.invalidateQueries({ queryKey: ['pos-overview'], refetchType: 'none' });
+      }
       // The catalog response is popularity-ranked. Mark it stale after a completed
       // sale so the next order sees the latest ranking without refetching on the
       // payment screen.
@@ -11967,7 +12025,7 @@ function PaymentPage({
             selectedBankAccount?.accountName ?? staffContext.data?.bankAccountName ?? null,
         },
       };
-      playPaymentSuccessSound({ dedupeKey: `payment:${resolvedCode}`, volume: 1.0 });
+      playPaymentSuccessSound({ dedupeKey: `payment:${completedOrderId}`, volume: 1.0 });
       const successData = {
         orderId: quote.data.order.id,
         invoiceId: result.invoiceId,

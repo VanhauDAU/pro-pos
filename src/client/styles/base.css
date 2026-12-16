@@ -1387,6 +1387,21 @@ body,
   border-left: 1px solid #e3e6eb;
 }
 
+.staff-order-opening__cached {
+  color: #475569;
+  margin-bottom: 20px;
+}
+.staff-order-opening__cached > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid #e3e6eb;
+}
+.staff-order-opening__cached b {
+  white-space: nowrap;
+}
+
 .staff-order-opening__error {
   max-width: 760px;
   margin: 0 auto;

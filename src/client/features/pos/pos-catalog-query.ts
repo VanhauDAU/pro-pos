@@ -41,10 +41,18 @@ export const MOBILE_PRIORITY_PRODUCT_IMAGES = 6;
 
 // Start fetching while the order screen's JS and styles are still loading.
 // Keep the normal authenticated HTTP cache and use the same URL as the picker.
-export function warmPickerImages(products: CatalogProduct[], search: string) {
-  const mobile = window.innerWidth < 640;
+export function warmPickerImages(products: CatalogProduct[], search: string, idle = false) {
+  const mobile = window.innerWidth <= 900;
   const params = new URLSearchParams(search);
+  if (idle) {
+    const connection = (
+      navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }
+    ).connection;
+    if (document.hidden || connection?.saveData || connection?.effectiveType?.includes('2g'))
+      return;
+  }
   if (
+    !idle &&
     mobile &&
     params.get('view') !== 'products' &&
     params.get('quick') !== '1' &&
@@ -55,7 +63,7 @@ export function warmPickerImages(products: CatalogProduct[], search: string) {
   for (const product of products.slice(0, limit)) {
     if (product.avatarType !== 'IMAGE' || !product.mediaId) continue;
     const image = new Image();
-    image.fetchPriority = 'high';
+    image.fetchPriority = idle ? 'low' : 'high';
     image.src = posThumbnailUrl(product.mediaId);
   }
 }

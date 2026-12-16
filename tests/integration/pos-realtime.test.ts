@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { RealtimeEventV1 } from '@contracts/realtime';
 import { RealtimeRepository } from '@server/repositories/realtime-repository';
+import { RealtimeDispatcher } from '@server/realtime/realtime-dispatcher';
 import { StoreRealtimeRoom } from '@server/realtime/store-realtime-room';
 
 let storeId = '';
@@ -114,6 +115,63 @@ describe('POS realtime outbox', () => {
 });
 
 describe('StoreRealtimeRoom', () => {
+  it('delivers the same counter update to two connected POS sessions', async () => {
+    const room = env.STORE_REALTIME.getByName(storeId);
+    const connect = async (id: string) => {
+      const response = await room.fetch(
+        new Request('https://internal/realtime', {
+          headers: {
+            Upgrade: 'websocket',
+            'Sec-WebSocket-Protocol': 'propos.realtime.v1',
+            'X-Propos-Realtime-Store': storeId,
+            'X-Propos-Realtime-User': userId,
+            'X-Propos-Realtime-Session': 'session-' + id,
+            'X-Propos-Realtime-Connection': id,
+            'X-Propos-Realtime-Overview': '1',
+            'X-Propos-Realtime-Reauth-At': String(Date.now() + 60000),
+          },
+        }),
+      );
+      const ws = response.webSocket!;
+      ws.accept();
+      const next = new Promise<RealtimeEventV1>((resolve) => {
+        ws.addEventListener('message', (e) => {
+          const msg = JSON.parse(String(e.data));
+          if (msg.type === 'events') resolve(msg.events[0]);
+        });
+      });
+      return { ws, next };
+    };
+    const a = await connect('a');
+    const b = await connect('b');
+    try {
+      const now = Date.now();
+      const orderId = crypto.randomUUID();
+      await createTakeaway('counter-sync', orderId, now);
+      const delta = {
+        serverNowMs: now,
+        tables: [],
+        order: {
+          id: orderId,
+          orderType: 'TAKEAWAY' as const,
+          status: 'OPEN',
+          version: 1,
+          displayCode: 'T1',
+          openedAt: now,
+          itemCount: 0,
+          totalVnd: 0,
+        },
+      };
+      await new RealtimeDispatcher(env).dispatchStore(storeId, delta);
+      const [first, second] = await Promise.all([a.next, b.next]);
+      expect(first.data.overviewDelta).toEqual(delta);
+      expect(second).toEqual(first);
+    } finally {
+      a.ws.close(1000, 'done');
+      b.ws.close(1000, 'done');
+    }
+  });
+
   it('isolates room identity and deduplicates event delivery', async () => {
     const room = env.STORE_REALTIME.getByName(storeId);
     const event: RealtimeEventV1 = {
@@ -185,10 +243,12 @@ describe('StoreRealtimeRoom', () => {
       topics: ['pos.orders', 'pos.order:order-socket'],
       data: { reason: 'ITEM_UPDATED' },
     };
+    event.data.overviewDelta = { serverNowMs: Date.now(), tables: [] };
     const broadcastMessage = nextMessage();
     await room.broadcast(storeId, [event]);
     const frame = JSON.parse(await broadcastMessage) as { type: string; events: RealtimeEventV1[] };
     expect(frame.type).toBe('events');
+    expect(frame.events[0]?.data.overviewDelta).toBeUndefined();
     const staffBroadcastPromise = nextMessage();
     await room.broadcastStaffNotification(storeId, 'sbn_test_realtime', 'CREATED');
     const staffFrame = JSON.parse(await staffBroadcastPromise) as {

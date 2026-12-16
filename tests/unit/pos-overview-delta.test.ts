@@ -73,3 +73,25 @@ describe('POS overview realtime delta', () => {
     expect(result.snapshot?.tables[0]).toMatchObject({ status: 'AVAILABLE', version: 3 });
   });
 });
+
+it('refetches instead of clearing a table which has already been reopened', () => {
+  const newer = {
+    ...base,
+    tables: [{ ...base.tables[0]!, version: 5, activeOrderId: 'new-order' }],
+  };
+  const result = mergePosOverviewDelta(newer, {
+    closedOrderId: 'order-1',
+    tables: [{ ...base.tables[0]!, version: 3, status: 'AVAILABLE', activeOrderId: null }],
+    serverNowMs: 120,
+  });
+  expect(result).toEqual({ complete: false, snapshot: newer });
+});
+
+it('does not leave a ghost order at the source when a transfer omits the old table', () => {
+  const result = mergePosOverviewDelta(base, {
+    order: { ...base.orders[0]!, tableId: 'moved', version: 3 },
+    tables: [],
+    serverNowMs: 120,
+  });
+  expect(result.complete).toBe(false);
+});
